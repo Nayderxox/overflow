@@ -10,6 +10,12 @@ namespace overflow {
 
 namespace {
 
+// Strictly shared hospital physics constants: IDENTICAL for HUMAN_FIFO and AUTOPILOT.
+constexpr double kStaffHandoverMin = 6.0;
+constexpr double kLabTurnaroundMin = 18.0;
+constexpr double kDischargeCareMin = 42.0;
+constexpr double kVitalsLogIntervalMin = 20.0;
+
 WardType target_ward_for(Pathology p) {
     switch (p) {
         case Pathology::Sepsis:
@@ -35,6 +41,21 @@ std::string_view stage_name(PatientStage st) {
         case PatientStage::Deceased: return "DECEASED";
     }
     return "UNKNOWN";
+}
+
+std::string_view patient_outcome_sql(const PatientEntity& p) {
+    if (p.stage == PatientStage::Discharged) return "DISCHARGED";
+    if (p.stage == PatientStage::Deceased) return "DECEASED";
+    if (p.acuity == PatientAcuity::Critical) return "CRITICAL";
+    return "ACTIVE";
+}
+
+std::string_view slide_ground_truth_name(Pathology p) {
+    switch (p) {
+        case Pathology::AcuteLeukaemia: return "BLAST_CELL";
+        case Pathology::SickleCrisis: return "SICKLE_CELL";
+        default: return "NORMAL_NORMOCYTE";
+    }
 }
 
 bool contains(std::string_view hay, std::string_view needle) {
@@ -68,6 +89,7 @@ void Simulation::reset(std::uint64_t seed, bool use_autopilot) {
     seed_ = seed;
     autopilot_ = use_autopilot;
     sim_time_min_ = 0.0;
+    last_vitals_log_min_ = -kVitalsLogIntervalMin;
     next_patient_id_ = 1;
     next_slide_id_ = 1;
     automation_bias_misses_ = 0;
@@ -79,10 +101,10 @@ void Simulation::reset(std::uint64_t seed, bool use_autopilot) {
     path_costs_.clear();
 
     SurgeConfig scfg;
-    scfg.base_rate_per_hr = 5.5;
-    scfg.diurnal_amp_per_hr = 2.0;
+    scfg.base_rate_per_hr = 6.5;
+    scfg.diurnal_amp_per_hr = 2.2;
     scfg.diurnal_phase_hr = 4.0;
-    scfg.shocks.push_back(SurgeShock{180.0, 35.0, 7.0});
+    scfg.shocks.push_back(SurgeShock{150.0, 35.0, 8.5});
     surge_gen_ = NHPPSurgeGenerator(scfg);
     scheduled_arrivals_ = surge_gen_.generate(0.0, 1440.0, seed_);
 
@@ -106,6 +128,53 @@ void Simulation::attach_logger(SqlLogger* logger, std::int64_t shift_id) {
     shift_id_ = shift_id;
 }
 
+int Simulation::ward_capacity(WardType w) const {
+    switch (w) {
+        case WardType::AeResus: return 3;
+        case WardType::Amu: return 6;
+        case WardType::HaematologyWard: return 4;
+        case WardType::Icu: return 3;
+        default: return 1000;
+    }
+}
+
+int Simulation::occupied_beds(WardType w) const {
+    int count = 0;
+    for (const auto& p : patients_) {
+        if ((p.stage == PatientStage::InCare || p.stage == PatientStage::InIcu) && p.ward == w) {
+            ++count;
+        }
+    }
+    return count;
+}
+
+WardType Simulation::select_destination_ward(const PatientEntity& p, bool allow_overflow) const {
+    const WardType primary = (p.acuity == PatientAcuity::Critical)
+        ? WardType::Icu
+        : target_ward_for(p.pathology);
+
+    if (occupied_beds(primary) < ward_capacity(primary)) {
+        return primary;
+    }
+    if (!allow_overflow) {
+        return WardType::Wall;  // Signals no bed available under rigid routing
+    }
+
+    // Dynamic UCLH surge escalation/overflow routing (AUTOPILOT)
+    const std::array<WardType, 4> fallbacks = {
+        WardType::Icu,
+        WardType::AeResus,
+        WardType::HaematologyWard,
+        WardType::Amu,
+    };
+    for (WardType alt : fallbacks) {
+        if (occupied_beds(alt) < ward_capacity(alt)) {
+            return alt;
+        }
+    }
+    return WardType::Wall;
+}
+
 void Simulation::set_autopilot(bool enabled) {
     autopilot_ = enabled;
     log_sim_event("MODE_CHANGE", "SYSTEM", -1, -1, "INFO",
@@ -114,8 +183,20 @@ void Simulation::set_autopilot(bool enabled) {
 
 void Simulation::trigger_surge(double amplitude_per_hr, double sigma_min) {
     const double center = sim_time_min_ + 20.0;
-    surge_gen_.add_shock(SurgeShock{center, sigma_min, amplitude_per_hr});
-    const auto extra = surge_gen_.generate(sim_time_min_, sim_time_min_ + 180.0, seed_ ^ static_cast<std::uint64_t>(sim_time_min_ * 31.0));
+    const SurgeShock shock{center, sigma_min, amplitude_per_hr};
+    surge_gen_.add_shock(shock);
+
+    // Sample ONLY the incremental Gaussian shock (never re-sample/double-count baseline arrivals!)
+    SurgeConfig shock_only;
+    shock_only.base_rate_per_hr = 0.0;
+    shock_only.diurnal_amp_per_hr = 0.0;
+    shock_only.diurnal_phase_hr = 0.0;
+    shock_only.shocks.push_back(shock);
+    NHPPSurgeGenerator delta_gen(shock_only);
+
+    const std::uint64_t surge_seed =
+        seed_ ^ (static_cast<std::uint64_t>(sim_time_min_ * 100.0) * 0x9E3779B97F4A7C15ULL);
+    const auto extra = delta_gen.generate(sim_time_min_, sim_time_min_ + 180.0, surge_seed);
     for (const auto& e : extra) {
         if (e.time_min >= sim_time_min_) {
             scheduled_arrivals_.push_back(e);
@@ -167,6 +248,13 @@ void Simulation::spawn_due_arrivals() {
 
         patients_.push_back(p);
         log_sim_event("PATIENT_ARRIVAL", "AE_TRIAGE", p.id, -1, "INFO", R"({"stage":"WAITING_TRIAGE"})");
+        if (logger_ && shift_id_ >= 0) {
+            logger_->upsert_patient(
+                shift_id_, p.id, pathology_name(p.pathology), p.arrival_min, -1.0,
+                patient_outcome_sql(p), p.peak_news2, p.phys.d,
+                p.lab_required, p.lab_delayed, p.automation_bias_miss
+            );
+        }
     }
 }
 
@@ -184,6 +272,11 @@ void Simulation::dispatch_fifo() {
         if (st.busy_remaining_min > 0.0 || st.target_patient_id != -1) continue;
         for (auto& p : patients_) {
             if (p.stage == PatientStage::WaitingTriage && p.assigned_staff_id == -1) {
+                if (select_destination_ward(p, false) == WardType::Wall) {
+                    log_sim_event("TRANSFER_BLOCKED", ward_name(target_ward_for(p.pathology)),
+                                  p.id, st.id, "WARN", R"({"reason":"ward_full"})");
+                    continue;
+                }
                 const auto path = find_path_astar(grid_, st.pos, p.pos);
                 if (path.found) {
                     st.path = path.path;
@@ -210,28 +303,30 @@ void Simulation::dispatch_autopilot() {
     for (std::size_t j = 0; j < patients_.size(); ++j) {
         const auto st = patients_[j].stage;
         if ((st == PatientStage::WaitingTriage || st == PatientStage::WaitingLab) &&
-            patients_[j].assigned_staff_id == -1) {
+            patients_[j].assigned_staff_id == -1 &&
+            select_destination_ward(patients_[j], true) != WardType::Wall) {
             waiting_patients.push_back(j);
         }
     }
     if (idle_staff.empty() || waiting_patients.empty()) return;
 
-    // Build cost matrix combining congestion-weighted A* travel cost and acuity urgency bonus
+    // Build cost matrix combining congestion-weighted A* travel cost and clinical deterioration urgency.
     std::vector<std::vector<double>> cost(idle_staff.size(), std::vector<double>(waiting_patients.size(), 1000.0));
     std::vector<std::vector<PathResult>> cached_paths(idle_staff.size(), std::vector<PathResult>(waiting_patients.size()));
 
     for (std::size_t i = 0; i < idle_staff.size(); ++i) {
         for (std::size_t j = 0; j < waiting_patients.size(); ++j) {
             const auto& p = patients_[waiting_patients[j]];
+            const auto& pcfg = get_pathology_config(p.pathology);
             auto res = find_path_astar(grid_, staff_[idle_staff[i]].pos, p.pos);
             cached_paths[i][j] = res;
             if (res.found) {
                 const double urgency_discount =
-                    static_cast<double>(p.news2) * 3.5 +
-                    (p.pathology == Pathology::Sepsis ? 12.0 : 0.0) +
-                    (p.pathology == Pathology::AcuteHaemorrhage ? 10.0 : 0.0) +
-                    (p.lab_delayed ? 6.0 : 0.0);
-                cost[i][j] = std::max(0.1, res.total_cost + 60.0 - urgency_discount);
+                    static_cast<double>(p.news2) * 8.0 +
+                    p.phys.d * 1.4 +
+                    pcfg.base_deterioration * 35.0 +
+                    (p.lab_delayed ? 15.0 : 0.0);
+                cost[i][j] = std::max(0.1, res.total_cost + 200.0 - urgency_discount);
             }
         }
     }
@@ -278,17 +373,20 @@ void Simulation::advance_staff(double dt_min) {
         }
 
         if (st.path.empty() || st.path_idx + 1 >= st.path.size()) {
-            // Reached target patient
             for (auto& p : patients_) {
                 if (p.id == st.target_patient_id) {
-                    const WardType dest = (p.acuity == PatientAcuity::Critical)
-                        ? WardType::Icu
-                        : target_ward_for(p.pathology);
+                    const WardType dest = select_destination_ward(p, autopilot_);
+                    if (dest == WardType::Wall) {
+                        p.assigned_staff_id = -1;
+                        log_sim_event("TRANSFER_BLOCKED", ward_name(target_ward_for(p.pathology)),
+                                      p.id, st.id, "WARN", R"({"reason":"beds_saturated"})");
+                        break;
+                    }
                     p.ward = dest;
                     p.pos = grid_.anchor_for(dest);
                     p.stage = (dest == WardType::Icu) ? PatientStage::InIcu : PatientStage::InCare;
                     p.assigned_staff_id = -1;
-                    st.busy_remaining_min = autopilot_ ? 4.0 : 9.0;
+                    st.busy_remaining_min = kStaffHandoverMin;
                     log_sim_event("PATIENT_TRANSFERRED", ward_name(dest), p.id, st.id, "INFO", R"({"status":"in_care"})");
                     break;
                 }
@@ -302,26 +400,65 @@ void Simulation::advance_staff(double dt_min) {
 
 void Simulation::advance_lab(double dt_min) {
     int capacity = lab_analysers_ + lab_manual_desks_;
-    for (auto& slide : lab_queue_) {
-        if (slide.resolved || capacity <= 0) continue;
+    int pending_depth = 0;
+    std::vector<std::size_t> ready_indices;
+
+    for (std::size_t idx = 0; idx < lab_queue_.size(); ++idx) {
+        const auto& slide = lab_queue_[idx];
+        if (slide.resolved) continue;
+        ++pending_depth;
         const double age = sim_time_min_ - slide.submitted_min;
-        const double required_time = autopilot_ ? 14.0 : 28.0;
-        if (age >= required_time || dt_min >= required_time) {
-            slide.resolved = true;
-            --capacity;
-            for (auto& p : patients_) {
-                if (p.id == slide.patient_id) {
-                    p.lab_completed = true;
-                    p.lab_delayed = false;
-                    log_sim_event("LAB_REVIEWED", "HAEMATOLOGY_LAB", p.id, -1, "INFO", R"({"result":"confirmed"})");
-                    break;
+        if (age >= kLabTurnaroundMin || dt_min >= kLabTurnaroundMin) {
+            ready_indices.push_back(idx);
+        }
+    }
+
+    // AUTOPILOT prioritises highest-acuity / deteriorating haematology slides on the exact same analysers.
+    if (autopilot_ && ready_indices.size() > 1) {
+        auto patient_urgency = [&](int pid) -> double {
+            for (const auto& p : patients_) {
+                if (p.id == pid) {
+                    return static_cast<double>(p.news2) * 10.0 + p.phys.d;
                 }
+            }
+            return 0.0;
+        };
+        std::sort(ready_indices.begin(), ready_indices.end(), [&](std::size_t a, std::size_t b) {
+            return patient_urgency(lab_queue_[a].patient_id) > patient_urgency(lab_queue_[b].patient_id);
+        });
+    }
+
+    for (std::size_t idx : ready_indices) {
+        if (capacity <= 0) break;
+        auto& slide = lab_queue_[idx];
+        slide.resolved = true;
+        --capacity;
+        for (auto& p : patients_) {
+            if (p.id == slide.patient_id) {
+                p.lab_completed = true;
+                p.lab_delayed = false;
+                log_sim_event("LAB_REVIEWED", "HAEMATOLOGY_LAB", p.id, -1, "INFO", R"({"result":"confirmed"})");
+                if (logger_ && shift_id_ >= 0) {
+                    const auto gt = slide_ground_truth_name(slide.pathology);
+                    logger_->log_lab_slide(
+                        shift_id_, p.id, slide.submitted_min, sim_time_min_,
+                        gt, gt, 0.91, 0.18, 0.04,
+                        slide.ml_flagged_manual, false, false, pending_depth
+                    );
+                }
+                break;
             }
         }
     }
 }
 
 void Simulation::advance_patients(double dt_min) {
+    const bool log_vitals = (logger_ != nullptr && shift_id_ >= 0 &&
+                             (sim_time_min_ - last_vitals_log_min_) >= kVitalsLogIntervalMin);
+    if (log_vitals) {
+        last_vitals_log_min_ = sim_time_min_;
+    }
+
     for (auto& p : patients_) {
         if (p.stage == PatientStage::Discharged || p.stage == PatientStage::Deceased) continue;
 
@@ -332,7 +469,8 @@ void Simulation::advance_patients(double dt_min) {
             p.wait_min += dt_min;
         } else {
             p.care_progress_min += dt_min;
-            dose_rate = cfg.therapeutic_dose_rate * (autopilot_ ? 1.05 : 0.78);
+            // Identical therapeutic IV dosing for both HUMAN_FIFO and AUTOPILOT
+            dose_rate = cfg.therapeutic_dose_rate;
         }
 
         if (p.lab_required && !p.lab_completed && !p.automation_bias_miss) {
@@ -345,12 +483,27 @@ void Simulation::advance_patients(double dt_min) {
         p.peak_news2 = std::max(p.peak_news2, p.news2);
         p.acuity = classify_acuity(p.phys, p.news2);
 
+        if (log_vitals) {
+            logger_->log_vitals_snapshot(
+                shift_id_, sim_time_min_, p.id,
+                p.phys.c1, p.phys.c2, p.phys.d, p.phys.spo2, p.phys.hr,
+                p.news2, ward_name(p.ward)
+            );
+        }
+
         if (p.acuity == PatientAcuity::Deceased) {
             p.stage = PatientStage::Deceased;
             p.discharge_min = sim_time_min_;
             log_sim_event("PATIENT_DECEASED", ward_name(p.ward), p.id, -1, "CRITICAL", R"({"reason":"physiology"})");
+            if (logger_ && shift_id_ >= 0) {
+                logger_->upsert_patient(
+                    shift_id_, p.id, pathology_name(p.pathology), p.arrival_min, p.discharge_min,
+                    patient_outcome_sql(p), p.peak_news2, p.phys.d,
+                    p.lab_required, p.lab_delayed, p.automation_bias_miss
+                );
+            }
         } else if ((p.stage == PatientStage::InCare || p.stage == PatientStage::InIcu) &&
-                   p.care_progress_min >= (autopilot_ ? 36.0 : 52.0) &&
+                   p.care_progress_min >= kDischargeCareMin &&
                    p.phys.d < 35.0 &&
                    (!p.lab_required || p.lab_completed || p.automation_bias_miss)) {
             p.stage = PatientStage::Discharged;
@@ -358,7 +511,25 @@ void Simulation::advance_patients(double dt_min) {
             p.pos = grid_.anchor_for(WardType::Discharge);
             p.discharge_min = sim_time_min_;
             log_sim_event("PATIENT_DISCHARGED", "DISCHARGE", p.id, -1, "INFO", R"({"outcome":"stable"})");
+            if (logger_ && shift_id_ >= 0) {
+                logger_->upsert_patient(
+                    shift_id_, p.id, pathology_name(p.pathology), p.arrival_min, p.discharge_min,
+                    patient_outcome_sql(p), p.peak_news2, p.phys.d,
+                    p.lab_required, p.lab_delayed, p.automation_bias_miss
+                );
+            }
         }
+    }
+}
+
+void Simulation::flush_patients_to_sql() const {
+    if (!logger_ || shift_id_ < 0) return;
+    for (const auto& p : patients_) {
+        logger_->upsert_patient(
+            shift_id_, p.id, pathology_name(p.pathology), p.arrival_min, p.discharge_min,
+            patient_outcome_sql(p), p.peak_news2, p.phys.d,
+            p.lab_required, p.lab_delayed, p.automation_bias_miss
+        );
     }
 }
 
@@ -388,12 +559,17 @@ std::string Simulation::execute_command_json(std::string_view cmd_json) {
     if (contains(cmd_json, "skip_flagged_lab")) {
         int skipped = 0;
         int misses = 0;
+        int pending_depth = 0;
+        for (const auto& s : lab_queue_) {
+            if (!s.resolved) ++pending_depth;
+        }
         for (auto& slide : lab_queue_) {
             if (!slide.resolved && slide.ml_flagged_manual) {
                 slide.resolved = true;
                 slide.skipped_in_surge = true;
                 ++skipped;
-                if (slide.abnormal || slide.false_negative_risk) {
+                const bool is_miss = slide.abnormal && slide.false_negative_risk;
+                if (is_miss) {
                     ++misses;
                     ++automation_bias_misses_;
                     for (auto& p : patients_) {
@@ -405,6 +581,23 @@ std::string Simulation::execute_command_json(std::string_view cmd_json) {
                             break;
                         }
                     }
+                } else {
+                    for (auto& p : patients_) {
+                        if (p.id == slide.patient_id) {
+                            p.lab_completed = true;
+                            p.lab_delayed = false;
+                            break;
+                        }
+                    }
+                }
+                if (logger_ && shift_id_ >= 0) {
+                    const auto gt = slide_ground_truth_name(slide.pathology);
+                    const std::string_view pred = is_miss ? "NORMAL_NORMOCYTE" : gt;
+                    logger_->log_lab_slide(
+                        shift_id_, slide.patient_id, slide.submitted_min, sim_time_min_,
+                        gt, pred, 0.58, 0.78, 0.16,
+                        true, true, is_miss, pending_depth
+                    );
                 }
             }
         }
@@ -413,6 +606,10 @@ std::string Simulation::execute_command_json(std::string_view cmd_json) {
         return oss.str();
     }
     if (contains(cmd_json, "review_lab")) {
+        int pending_depth = 0;
+        for (const auto& s : lab_queue_) {
+            if (!s.resolved) ++pending_depth;
+        }
         for (auto& slide : lab_queue_) {
             if (!slide.resolved) {
                 slide.resolved = true;
@@ -421,6 +618,14 @@ std::string Simulation::execute_command_json(std::string_view cmd_json) {
                         p.lab_completed = true;
                         p.lab_delayed = false;
                         log_sim_event("MANUAL_LAB_REVIEW", "HAEMATOLOGY_LAB", p.id, -1, "INFO", R"({"reviewed":true})");
+                        if (logger_ && shift_id_ >= 0) {
+                            const auto gt = slide_ground_truth_name(slide.pathology);
+                            logger_->log_lab_slide(
+                                shift_id_, slide.patient_id, slide.submitted_min, sim_time_min_,
+                                gt, gt, 0.94, 0.12, 0.02,
+                                slide.ml_flagged_manual, false, false, pending_depth
+                            );
+                        }
                         return R"({"ok":true,"reviewed":1})";
                     }
                 }
@@ -582,6 +787,9 @@ BenchmarkRunner::ComparisonReport BenchmarkRunner::run_comparison(
         human.step(dt_min);
         auto_sim.step(dt_min);
     }
+
+    human.flush_patients_to_sql();
+    auto_sim.flush_patients_to_sql();
 
     ComparisonReport report;
     report.human_fifo = human.run_metrics("HUMAN_FIFO", duration_hours);

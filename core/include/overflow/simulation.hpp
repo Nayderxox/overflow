@@ -96,6 +96,9 @@ public:
     [[nodiscard]] double p95_path_cost() const;
 
     void attach_logger(SqlLogger* logger, std::int64_t shift_id);
+    void flush_patients_to_sql() const;
+    [[nodiscard]] int ward_capacity(WardType w) const;
+    [[nodiscard]] int occupied_beds(WardType w) const;
 
 private:
     void spawn_due_arrivals();
@@ -106,6 +109,7 @@ private:
     void advance_staff(double dt_min);
     void advance_lab(double dt_min);
     void advance_patients(double dt_min);
+    [[nodiscard]] WardType select_destination_ward(const PatientEntity& p, bool allow_overflow) const;
     void log_sim_event(
         std::string_view event_type,
         std::string_view ward,
@@ -118,6 +122,7 @@ private:
     std::uint64_t seed_{42};
     bool autopilot_{true};
     double sim_time_min_{0.0};
+    double last_vitals_log_min_{-100.0};
     int next_patient_id_{1};
     int next_slide_id_{1};
     int automation_bias_misses_{0};

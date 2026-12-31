@@ -64,13 +64,22 @@
     }
   }
 
+  function isInternalWall(x, y) {
+    if (x === 0 || x === 31 || y === 0 || y === 19) return true;
+    if (y === 8 && x >= 1 && x <= 30 && x !== 5 && x !== 14 && x !== 22 && x !== 28) return true;
+    if (y === 11 && x >= 1 && x <= 30 && x !== 6 && x !== 13 && x !== 21 && x !== 28) return true;
+    if (y >= 2 && y <= 6 && (x === 9 || x === 19)) return true;
+    if (y >= 13 && y <= 17 && (x === 8 || x === 17 || x === 25)) return true;
+    return false;
+  }
+
   function wardColorAt(x, y) {
+    if (isInternalWall(x, y)) return "#273449";
     for (const w of WARDS) {
       if (x >= w.x0 && x <= w.x1 && y >= w.y0 && y <= w.y1) {
         return w.color;
       }
     }
-    if (x === 0 || x === 31 || y === 0 || y === 19) return "#273449";
     return "#121b29";
   }
 

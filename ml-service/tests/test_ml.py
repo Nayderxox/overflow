@@ -1,13 +1,15 @@
-"""Tests for Blood-Smear ML, MC Dropout uncertainty, automation bias, ctypes bridge, and FastAPI."""
+"""Tests for Blood-Smear ML, MC Dropout uncertainty, selective automation bias, ctypes bridge, and FastAPI."""
 
 from __future__ import annotations
 
+import base64
+import io
 import json
 import sys
 from pathlib import Path
 
 import numpy as np
-import pytest
+from PIL import Image
 import torch
 from fastapi.testclient import TestClient
 
@@ -23,7 +25,7 @@ from train import CHECKPOINT_PATH, METRICS_PATH, train_model
 import server
 
 
-def test_ml_trained_accuracy_and_entropy() -> None:
+def test_ml_trained_accuracy_calibration_and_entropy() -> None:
     if not CHECKPOINT_PATH.exists() or not METRICS_PATH.exists():
         metrics = train_model(epochs=18, seed=42)
     else:
@@ -33,9 +35,12 @@ def test_ml_trained_accuracy_and_entropy() -> None:
     assert metrics["borderline_mean_entropy"] > metrics["clean_mean_entropy"], (
         "Borderline/blurry slides must have strictly higher mean entropy than clean slides"
     )
+    assert metrics["ece_after"] <= metrics["ece_before"] + 0.01, (
+        f"Temperature scaling should maintain/improve ECE: before={metrics['ece_before']}, after={metrics['ece_after']}"
+    )
 
     device = detect_device()
-    ckpt = torch.load(CHECKPOINT_PATH, map_location=device, weights_only=False)
+    ckpt = torch.load(CHECKPOINT_PATH, map_location=device, weights_only=True)
     model = BloodSmearCNN(num_classes=len(CLASSES), dropout_p=0.25).to(device)
     model.load_state_dict(ckpt["state_dict"])
 
@@ -47,12 +52,21 @@ def test_ml_trained_accuracy_and_entropy() -> None:
     assert float(np.mean(p_border.entropy)) > float(np.mean(p_clean.entropy))
 
 
-def test_automation_bias_monotonic() -> None:
+def test_automation_bias_selective_prediction_monotonic() -> None:
     y_true = np.asarray([0, 1, 2, 3, 4, 5] * 10, dtype=np.int64)
     y_pred = y_true.copy()
-    y_pred[::5] = 0  # inject a few false negatives
-    curve = simulate_bias_curve(y_true, y_pred)
+    flagged = np.zeros(len(y_true), dtype=bool)
+    # Inject real flagged critical false negatives and 1 unflagged baseline FN
+    y_pred[5] = 0
+    flagged[5] = False  # unflagged blast FN
+    for idx in (11, 17, 23, 29, 35):
+        y_pred[idx] = 0
+        flagged[idx] = True  # flagged blast FN -> caught unless skipped under surge
+
+    curve = simulate_bias_curve(y_true, y_pred, flagged_manual=flagged)
     missed = [row["expected_missed_critical"] for row in curve]
+    assert curve[0]["unflagged_critical_fn"] == 1
+    assert curve[0]["flagged_critical_fn"] == 5
     assert all(missed[i] <= missed[i + 1] for i in range(len(missed) - 1))
     assert missed[-1] > missed[0]
 
@@ -73,7 +87,7 @@ def test_ctypes_bridge_live() -> None:
         client.close()
 
 
-def test_fastapi_endpoints() -> None:
+def test_fastapi_endpoints_including_image_screen() -> None:
     client = TestClient(server.app)
     assert client.get("/api/health").status_code == 200
     snap = client.get("/api/sim/snapshot")
@@ -90,6 +104,18 @@ def test_fastapi_endpoints() -> None:
     cls_resp = client.post("/api/ml/classify", json={"difficulty": "borderline", "seed": 123})
     assert cls_resp.status_code == 200
     assert len(cls_resp.json()["samples"]) == len(CLASSES) * 2
+
+    # Base64 microscopy PNG upload screening
+    x_one, _ = generate_synthetic_dataset(n_per_class=1, seed=99, difficulty="clean")
+    rgb = np.transpose((x_one[0] * 255.0).clip(0, 255).astype(np.uint8), (1, 2, 0))
+    buf = io.BytesIO()
+    Image.fromarray(rgb, mode="RGB").save(buf, format="PNG")
+    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+    img_resp = client.post("/api/ml/screen-image", json={"image_base64": b64, "mc_passes": 10})
+    assert img_resp.status_code == 200
+    body = img_resp.json()
+    assert body["predicted"] in CLASSES
+    assert len(body["probabilities"]) == len(CLASSES)
 
     bias_resp = client.get("/api/ml/bias-curve")
     assert bias_resp.status_code == 200

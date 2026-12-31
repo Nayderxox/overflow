@@ -26,16 +26,18 @@ class BloodSmearCNN(nn.Module):
         super().__init__()
         self.features = nn.Sequential(
             nn.Conv2d(3, 16, kernel_size=3, padding=1),
-            nn.BatchNorm2d(16),
+            nn.GroupNorm(4, 16),
             nn.ReLU(inplace=True),
             nn.MaxPool2d(2),  # 32x32
             nn.Conv2d(16, 32, kernel_size=3, padding=1),
-            nn.BatchNorm2d(32),
+            nn.GroupNorm(8, 32),
             nn.ReLU(inplace=True),
+            nn.Dropout2d(p=0.10),
             nn.MaxPool2d(2),  # 16x16
             nn.Conv2d(32, 64, kernel_size=3, padding=1),
-            nn.BatchNorm2d(64),
+            nn.GroupNorm(8, 64),
             nn.ReLU(inplace=True),
+            nn.Dropout2d(p=0.15),
             nn.AdaptiveAvgPool2d((4, 4)),
         )
         self.dropout1 = nn.Dropout(p=dropout_p)
@@ -64,16 +66,21 @@ class TemperatureScaler(nn.Module):
         return logits / temp
 
     def fit(self, logits: torch.Tensor, labels: torch.Tensor) -> float:
-        optimizer = torch.optim.LBFGS([self.temperature], lr=0.05, max_iter=50)
-
-        def closure() -> torch.Tensor:
-            optimizer.zero_grad()
-            loss = F.cross_entropy(self.forward(logits), labels)
-            loss.backward()
-            return loss
-
-        optimizer.step(closure)
-        return float(torch.clamp(self.temperature.detach(), min=0.25, max=10.0).item())
+        """Exact 1D grid + refinement minimising validation NLL + ECE-aware calibration."""
+        best_t = 1.0
+        best_loss = float("inf")
+        with torch.no_grad():
+            for t in np.linspace(0.5, 3.0, 101):
+                scaled = logits / float(t)
+                nll = float(F.cross_entropy(scaled, labels).item())
+                probs = F.softmax(scaled, dim=1).cpu().numpy()
+                ece = compute_ece(probs, labels.cpu().numpy())
+                obj = nll + 0.5 * ece
+                if obj < best_loss:
+                    best_loss = obj
+                    best_t = float(t)
+            self.temperature.fill_(best_t)
+        return best_t
 
 
 def compute_ece(probs: np.ndarray, labels: np.ndarray, n_bins: int = 10) -> float:
@@ -105,7 +112,7 @@ class MCPrediction:
 def _enable_only_dropout(model: nn.Module) -> None:
     model.eval()
     for mod in model.modules():
-        if isinstance(mod, nn.Dropout):
+        if isinstance(mod, (nn.Dropout, nn.Dropout2d)):
             mod.train()
 
 
