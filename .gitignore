@@ -1,0 +1,45 @@
+# Build outputs
+build/
+out/
+cmake-build-*/
+*.obj
+*.o
+*.lib
+*.a
+*.dll
+*.so
+*.dylib
+*.pdb
+*.ilk
+*.exp
+
+# SQLite transient files
+*.db
+*.db-wal
+*.db-shm
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+
+# Python / ML
+ml-service/.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+ml-service/artifacts/
+
+# Unreal Engine generated
+unreal/Binaries/
+unreal/Build/
+unreal/DerivedDataCache/
+unreal/Intermediate/
+unreal/Saved/
+unreal/.vs/
+*.sln
+*.VC.db
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
