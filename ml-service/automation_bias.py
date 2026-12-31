@@ -22,6 +22,8 @@ def simulate_bias_curve(
     queue_depths: list[int] | None = None,
     slope: float = 0.35,
     q0: float = 12.0,
+    class_names: tuple[str, ...] = CLASSES,
+    critical_classes: frozenset[str] = CRITICAL_CLASSES,
 ) -> list[dict]:
     """Compute exact expected missed critical diagnoses from model predictions and deferral flags.
 
@@ -38,7 +40,7 @@ def simulate_bias_curve(
     else:
         flagged = np.asarray(flagged_manual, dtype=bool)
 
-    critical_mask = np.asarray([CLASSES[int(idx)] in CRITICAL_CLASSES for idx in y_true], dtype=bool)
+    critical_mask = np.asarray([class_names[int(idx)] in critical_classes for idx in y_true], dtype=bool)
     critical_total = int(np.sum(critical_mask))
 
     # Critical slide misclassified as a different class (including benign/wrong pathology)

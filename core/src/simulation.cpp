@@ -712,6 +712,12 @@ std::string Simulation::snapshot_json() const {
         << "\"grid_h\":" << grid_.height() << ","
         << "\"pending_lab\":" << pending_lab << ","
         << "\"automation_bias_misses\":" << automation_bias_misses_ << ","
+        << "\"wards\":["
+        << "{\"name\":\"AE_RESUS\",\"occupied\":" << occupied_beds(WardType::AeResus) << ",\"capacity\":" << ward_capacity(WardType::AeResus) << "},"
+        << "{\"name\":\"AMU\",\"occupied\":" << occupied_beds(WardType::Amu) << ",\"capacity\":" << ward_capacity(WardType::Amu) << "},"
+        << "{\"name\":\"HAEMATOLOGY_WARD\",\"occupied\":" << occupied_beds(WardType::HaematologyWard) << ",\"capacity\":" << ward_capacity(WardType::HaematologyWard) << "},"
+        << "{\"name\":\"ICU\",\"occupied\":" << occupied_beds(WardType::Icu) << ",\"capacity\":" << ward_capacity(WardType::Icu) << "}"
+        << "],"
         << "\"patients\":[";
 
     for (std::size_t i = 0; i < patients_.size(); ++i) {
@@ -726,6 +732,8 @@ std::string Simulation::snapshot_json() const {
             << "\"ward\":\"" << ward_name(p.ward) << "\","
             << "\"news2\":" << p.news2 << ","
             << "\"acuity\":\"" << acuity_name(p.acuity) << "\","
+            << "\"c1\":" << p.phys.c1 << ","
+            << "\"c2\":" << p.phys.c2 << ","
             << "\"d\":" << p.phys.d << ","
             << "\"spo2\":" << p.phys.spo2 << ","
             << "\"hr\":" << p.phys.hr << ","
@@ -742,8 +750,15 @@ std::string Simulation::snapshot_json() const {
             << "\"role\":\"" << st.role << "\","
             << "\"x\":" << st.pos.x << ","
             << "\"y\":" << st.pos.y << ","
-            << "\"target\":" << st.target_patient_id
-            << "}";
+            << "\"target\":" << st.target_patient_id << ","
+            << "\"path\":[";
+        bool first_pt = true;
+        for (std::size_t k = st.path_idx; k < st.path.size(); ++k) {
+            if (!first_pt) oss << ",";
+            first_pt = false;
+            oss << "[" << st.path[k].x << "," << st.path[k].y << "]";
+        }
+        oss << "]}";
     }
     oss << "]}";
     return oss.str();

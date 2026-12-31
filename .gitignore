@@ -23,6 +23,7 @@ cmake-build-*/
 
 # Python / ML
 ml-service/.venv/
+ml-service/data/
 __pycache__/
 *.py[cod]
 .pytest_cache/

@@ -3,18 +3,18 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Overflow — UCLH Isometric Debug Viewer</title>
+  <title>Overflow v1.0 — UCLH Isometric Logistics, RK4 Physiology &amp; Blood-Smear ML</title>
   <style>
     :root {
-      --bg: #0c121b;
-      --panel: #141d2b;
-      --border: #25344a;
+      --bg: #080d16;
+      --panel: #111a28;
+      --border: #233349;
       --text: #e6eef8;
       --muted: #8fa3bd;
       --accent: #38bdf8;
       --warn: #f59e0b;
       --crit: #ef4444;
-      --ok: #10b981;
+      --ok: #22c55e;
     }
     * { box-sizing: border-box; }
     body {
@@ -23,7 +23,7 @@
       background: var(--bg);
       color: var(--text);
       display: grid;
-      grid-template-columns: 1fr 330px;
+      grid-template-columns: 1fr 370px;
       height: 100vh;
       overflow: hidden;
     }
@@ -31,7 +31,7 @@
       position: relative;
       display: flex;
       flex-direction: column;
-      background: radial-gradient(circle at 50% 40%, #152236 0%, #0b111a 100%);
+      background: radial-gradient(circle at 50% 35%, #15233a 0%, #070b12 100%);
     }
     #hud-top {
       display: flex;
@@ -39,70 +39,75 @@
       justify-content: space-between;
       padding: 10px 16px;
       border-bottom: 1px solid var(--border);
-      background: rgba(12, 18, 27, 0.85);
-      font-size: 13px;
+      background: rgba(10, 16, 26, 0.9);
+      font-size: 12.5px;
+      gap: 10px;
     }
-    #canvas {
-      width: 100%;
-      height: 100%;
-      display: block;
+    .badge {
+      background: rgba(56, 189, 248, 0.16);
+      color: var(--accent);
+      border: 1px solid rgba(56, 189, 248, 0.4);
+      padding: 1px 6px;
+      border-radius: 999px;
+      font-size: 11px;
+      margin-left: 6px;
     }
+    #canvas { width: 100%; height: 100%; display: block; cursor: crosshair; }
     aside {
       background: var(--panel);
       border-left: 1px solid var(--border);
-      padding: 14px;
+      padding: 12px;
       overflow-y: auto;
       display: flex;
       flex-direction: column;
-      gap: 12px;
+      gap: 10px;
     }
-    h1 { font-size: 16px; margin: 0; letter-spacing: 0.4px; }
-    h2 { font-size: 12px; margin: 0 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.8px; }
+    h2 { font-size: 11px; margin: 0 0 7px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.8px; }
     .card {
-      background: rgba(12, 18, 27, 0.55);
+      background: rgba(8, 13, 22, 0.65);
       border: 1px solid var(--border);
       border-radius: 8px;
       padding: 10px;
     }
-    .grid-btns {
-      display: grid;
-      grid-template-columns: 1fr 1fr;
-      gap: 8px;
-    }
+    .grid-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
     button {
-      background: #1d2b40;
+      background: #1b2a40;
       color: var(--text);
       border: 1px solid var(--border);
       border-radius: 6px;
-      padding: 7px 10px;
+      padding: 6px 8px;
       cursor: pointer;
-      font-size: 12px;
+      font-size: 11.5px;
       font-weight: 600;
     }
     button:hover { border-color: var(--accent); }
     button.primary { background: #0284c7; border-color: #38bdf8; }
     button.warn { background: #78350f; border-color: var(--warn); }
     button.danger { background: #7f1d1d; border-color: var(--crit); }
-    .stat-row {
-      display: flex;
-      justify-content: space-between;
-      font-size: 12px;
-      padding: 2px 0;
-    }
+    button.good { background: #14532d; border-color: var(--ok); }
+    .stat-row { display: flex; justify-content: space-between; font-size: 11.5px; padding: 2px 0; }
+    .bed-row { margin: 4px 0; font-size: 11px; }
+    .bed-track { height: 7px; background: #1c293e; border-radius: 4px; overflow: hidden; margin-top: 2px; }
+    .bed-fill { height: 100%; background: var(--accent); transition: width 0.2s; }
+    .bed-fill.full { background: var(--crit); }
     .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
-    #log {
-      font-size: 11px;
-      color: var(--muted);
-      max-height: 150px;
-      overflow-y: auto;
-      white-space: pre-wrap;
+    #bias-chart svg { width: 100%; height: auto; display: block; margin-top: 6px; }
+    #slide-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+    .slide-chip {
+      font-size: 10px;
+      padding: 4px 6px;
+      border-radius: 5px;
+      border: 1px solid var(--border);
+      background: #0d1624;
     }
+    .slide-chip.flagged { border-color: var(--warn); color: #fde68a; }
+    #log { font-size: 10.5px; color: var(--muted); max-height: 120px; overflow-y: auto; white-space: pre-wrap; }
   </style>
 </head>
 <body>
   <div id="stage">
     <div id="hud-top">
-      <div><strong>OVERFLOW</strong> — UCLH 32&times;20 Isometric Debug Viewer (live C++20 <code>overflow_core</code>)</div>
+      <div><strong>OVERFLOW</strong><span class="badge">v1.0.0</span> · UCLH 32&times;20 Isometric Floorplan (click patient to inspect / IV bolus)</div>
       <div id="hud-stats" class="mono">Loading...</div>
     </div>
     <canvas id="canvas"></canvas>
@@ -110,31 +115,41 @@
 
   <aside>
     <div class="card">
-      <h2>Simulation Controls</h2>
+      <h2>Shift Controls (Fair Physics)</h2>
       <div class="grid-btns">
         <button id="btn-play" class="primary">Play / Pause</button>
         <button id="btn-step">Step +2m</button>
-        <button id="btn-autopilot">Toggle Autopilot</button>
+        <button id="btn-autopilot" class="good">Toggle Autopilot</button>
         <button id="btn-surge" class="warn">Trigger Surge</button>
         <button id="btn-skip" class="danger">Skip Flagged Lab</button>
         <button id="btn-review">Review Lab Slide</button>
-        <button id="btn-bench">Run Benchmark</button>
+        <button id="btn-bench">Run Fair Benchmark</button>
         <button id="btn-reset">Reset Shift</button>
       </div>
     </div>
 
     <div class="card">
-      <h2>Live Metrics</h2>
-      <div id="metrics-panel" class="mono"></div>
+      <h2>Ward Bed Occupancy (UCLH Caps)</h2>
+      <div id="beds-panel" class="mono"></div>
     </div>
 
     <div class="card">
-      <h2>Blood-Smear ML (MC Dropout)</h2>
-      <div class="grid-btns" style="margin-bottom:8px;">
-        <button id="btn-ml-clean">Classify Clean</button>
-        <button id="btn-ml-border" class="warn">Classify Borderline</button>
+      <h2>Live KPIs &amp; Selected Patient RK4 Vitals</h2>
+      <div id="metrics-panel" class="mono"></div>
+      <div id="patient-inspector" class="mono" style="margin-top:6px;padding-top:6px;border-top:1px solid var(--border);font-size:11px;color:var(--muted);">
+        Click any patient dot on the isometric grid to inspect PK/PD vitals or administer IV bolus.
       </div>
-      <div id="ml-panel" class="mono" style="font-size:11px;color:var(--muted);">Click classify to run live PyTorch MC-Dropout inference.</div>
+    </div>
+
+    <div class="card">
+      <h2>Blood-Smear ML (MC Dropout) &amp; Surge Bias</h2>
+      <div class="grid-btns" style="margin-bottom:6px;">
+        <button id="btn-ml-clean">Screen Clean</button>
+        <button id="btn-ml-border" class="warn">Screen Borderline</button>
+      </div>
+      <div id="ml-panel" class="mono" style="font-size:11px;color:var(--muted);">Live PyTorch MC-Dropout (T=20)</div>
+      <div id="slide-strip" class="mono"></div>
+      <div id="bias-chart"></div>
     </div>
 
     <div class="card">

@@ -1,0 +1,121 @@
+{
+  "dataset": "BloodMNIST (Acevedo et al., Hospital Clinic of Barcelona)",
+  "splits": {
+    "train": 11959,
+    "val": 1712,
+    "test": 3421
+  },
+  "num_classes": 8,
+  "classes": [
+    "BASOPHIL",
+    "EOSINOPHIL",
+    "ERYTHROBLAST",
+    "IMMATURE_GRANULOCYTE",
+    "LYMPHOCYTE",
+    "MONOCYTE",
+    "NEUTROPHIL",
+    "PLATELET"
+  ],
+  "critical_classes": [
+    "ERYTHROBLAST",
+    "IMMATURE_GRANULOCYTE"
+  ],
+  "device": "cpu",
+  "epochs": 18,
+  "seed": 42,
+  "test_accuracy": 0.9179,
+  "selective_accepted_accuracy": 0.9952,
+  "selective_coverage": 0.6729,
+  "flagged_for_manual_review_rate": 0.3271,
+  "macro_f1": 0.9037,
+  "macro_roc_auc_ovr": 0.9923,
+  "temperature": 0.85,
+  "val_ece_before": 0.0151,
+  "val_ece_after": 0.0073,
+  "correct_mean_entropy": 0.2888,
+  "misclassified_mean_entropy": 0.9135,
+  "correct_mean_bald_mi": 0.0706,
+  "misclassified_mean_bald_mi": 0.1863,
+  "automation_bias_curve": [
+    {
+      "queue_depth": 0,
+      "p_skip": 0.0148,
+      "critical_total": 890,
+      "unflagged_critical_fn": 10,
+      "flagged_critical_fn": 108,
+      "expected_missed_critical": 11.5956,
+      "effective_sensitivity": 0.987,
+      "expected_manual_reviews": 1102.47
+    },
+    {
+      "queue_depth": 4,
+      "p_skip": 0.0573,
+      "critical_total": 890,
+      "unflagged_critical_fn": 10,
+      "flagged_critical_fn": 108,
+      "expected_missed_critical": 16.191,
+      "effective_sensitivity": 0.9818,
+      "expected_manual_reviews": 1054.85
+    },
+    {
+      "queue_depth": 8,
+      "p_skip": 0.1978,
+      "critical_total": 890,
+      "unflagged_critical_fn": 10,
+      "flagged_critical_fn": 108,
+      "expected_missed_critical": 31.3641,
+      "effective_sensitivity": 0.9648,
+      "expected_manual_reviews": 897.64
+    },
+    {
+      "queue_depth": 12,
+      "p_skip": 0.5,
+      "critical_total": 890,
+      "unflagged_critical_fn": 10,
+      "flagged_critical_fn": 108,
+      "expected_missed_critical": 64.0,
+      "effective_sensitivity": 0.9281,
+      "expected_manual_reviews": 559.5
+    },
+    {
+      "queue_depth": 16,
+      "p_skip": 0.8022,
+      "critical_total": 890,
+      "unflagged_critical_fn": 10,
+      "flagged_critical_fn": 108,
+      "expected_missed_critical": 96.6359,
+      "effective_sensitivity": 0.8914,
+      "expected_manual_reviews": 221.36
+    },
+    {
+      "queue_depth": 20,
+      "p_skip": 0.9427,
+      "critical_total": 890,
+      "unflagged_critical_fn": 10,
+      "flagged_critical_fn": 108,
+      "expected_missed_critical": 111.809,
+      "effective_sensitivity": 0.8744,
+      "expected_manual_reviews": 64.15
+    },
+    {
+      "queue_depth": 28,
+      "p_skip": 0.9963,
+      "critical_total": 890,
+      "unflagged_critical_fn": 10,
+      "flagged_critical_fn": 108,
+      "expected_missed_critical": 117.6021,
+      "effective_sensitivity": 0.8679,
+      "expected_manual_reviews": 4.12
+    },
+    {
+      "queue_depth": 36,
+      "p_skip": 0.9998,
+      "critical_total": 890,
+      "unflagged_critical_fn": 10,
+      "flagged_critical_fn": 108,
+      "expected_missed_critical": 117.9757,
+      "effective_sensitivity": 0.8674,
+      "expected_manual_reviews": 0.25
+    }
+  ]
+}

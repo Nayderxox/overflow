@@ -4,6 +4,7 @@ void UOverflowSimSubsystem::Initialize(FSubsystemCollectionBase& Collection)
 {
     Super::Initialize(Collection);
     SimHandle = overflow_create(2026ULL, 1);
+    TimeAccumulatorMin = 0.0;
 }
 
 void UOverflowSimSubsystem::Deinitialize()
@@ -16,11 +17,33 @@ void UOverflowSimSubsystem::Deinitialize()
     Super::Deinitialize();
 }
 
+void UOverflowSimSubsystem::AdvanceFixedStep(float DeltaSeconds, double SimMinutesPerRealSecond)
+{
+    if (!SimHandle || DeltaSeconds <= 0.0f)
+    {
+        return;
+    }
+    constexpr double kFixedStepMin = 2.0;
+    TimeAccumulatorMin += static_cast<double>(DeltaSeconds) * SimMinutesPerRealSecond;
+    bool bStepped = false;
+    while (TimeAccumulatorMin >= kFixedStepMin)
+    {
+        overflow_step(SimHandle, kFixedStepMin);
+        TimeAccumulatorMin -= kFixedStepMin;
+        bStepped = true;
+    }
+    if (bStepped)
+    {
+        OnSnapshotUpdated.Broadcast(GetSnapshotJson());
+    }
+}
+
 void UOverflowSimSubsystem::StepSimulation(double DeltaMinutes)
 {
     if (SimHandle)
     {
         overflow_step(SimHandle, DeltaMinutes);
+        OnSnapshotUpdated.Broadcast(GetSnapshotJson());
     }
 }
 

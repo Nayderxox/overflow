@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.22)
-project(overflow VERSION 0.1.0 LANGUAGES C CXX)
+project(overflow VERSION 1.0.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -72,6 +72,10 @@ set_target_properties(overflow_core_shared PROPERTIES
     WINDOWS_EXPORT_ALL_SYMBOLS OFF
 )
 overflow_apply_warnings(overflow_core_shared)
+
+add_executable(overflow-bench core/src/bench_main.cpp)
+target_link_libraries(overflow-bench PRIVATE overflow_core)
+overflow_apply_warnings(overflow-bench)
 
 enable_testing()
 

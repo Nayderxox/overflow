@@ -18,6 +18,12 @@ public:
     UFUNCTION(BlueprintCallable, Category = "Overflow|Camera")
     void AdjustZoom(float DeltaArmLength);
 
+    UFUNCTION(BlueprintCallable, Category = "Overflow|Camera")
+    void PanCamera(FVector2D InputAxis, float DeltaSeconds);
+
+    UFUNCTION(BlueprintCallable, Category = "Overflow|Camera")
+    void RotateCamera90(bool bClockwise);
+
 protected:
     UPROPERTY(VisibleAnywhere, BlueprintReadOnly, Category = "Camera")
     USpringArmComponent* SpringArm;
@@ -30,4 +36,7 @@ protected:
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera")
     float MaxArmLength = 4200.0f;
+
+    UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Camera")
+    float PanSpeedCmPerSec = 1800.0f;
 };

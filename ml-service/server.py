@@ -22,7 +22,7 @@ from automation_bias import simulate_bias_curve
 from bridge.core_ctypes import OverflowCoreClient
 from dataset import CLASSES, generate_mixed_clinical_dataset, generate_synthetic_dataset
 from model import BloodSmearCNN, detect_device, mc_dropout_predict
-from train import CHECKPOINT_PATH, METRICS_PATH, train_model
+from train import BLOODMNIST_REPORT_PATH, CHECKPOINT_PATH, METRICS_PATH, train_model
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -195,8 +195,18 @@ def ml_screen_image(req: ScreenImageRequest) -> dict[str, Any]:
 @app.get("/api/ml/metrics")
 def ml_metrics() -> dict[str, Any]:
     if not METRICS_PATH.exists():
-        return train_model(epochs=18, seed=42)
+        return train_model(epochs=24, seed=42)
     return json.loads(METRICS_PATH.read_text(encoding="utf-8"))
+
+
+@app.get("/api/ml/bloodmnist-report")
+def ml_bloodmnist_report() -> dict[str, Any]:
+    if not BLOODMNIST_REPORT_PATH.exists():
+        raise HTTPException(
+            status_code=404,
+            detail="BloodMNIST benchmark report not generated yet. Run `python ml-service/train.py --dataset bloodmnist`.",
+        )
+    return json.loads(BLOODMNIST_REPORT_PATH.read_text(encoding="utf-8"))
 
 
 @app.get("/api/ml/bias-curve")

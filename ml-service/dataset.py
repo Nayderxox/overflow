@@ -213,13 +213,50 @@ class SyntheticSmearAdapter(DatasetAdapter):
         )
 
 
-# L7-HOOK: REAL_BLOODMNIST_DATASET
-# Subclass DatasetAdapter to load real BloodMNIST / Raabin-WBC images on RTX 4060
-# and resize/normalise them into float32 (N, 3, 64, 64) tensors in [0, 1].
+BLOODMNIST_CLASSES: tuple[str, ...] = (
+    "BASOPHIL",
+    "EOSINOPHIL",
+    "ERYTHROBLAST",
+    "IMMATURE_GRANULOCYTE",
+    "LYMPHOCYTE",
+    "MONOCYTE",
+    "NEUTROPHIL",
+    "PLATELET",
+)
+BLOODMNIST_CRITICAL_CLASSES: frozenset[str] = frozenset(
+    {"ERYTHROBLAST", "IMMATURE_GRANULOCYTE"}
+)
+
+
 class BloodMNISTAdapter(DatasetAdapter):
-    """Placeholder adapter documenting the L7 drop-in seam for real datasets."""
+    """Real clinical peripheral blood-smear dataset adapter (Acevedo et al., 17,092 slides).
+
+    Loads 28x28x3 RGB microscopy images from BloodMNIST (via `medmnist` or cached `bloodmnist.npz`)
+    and returns float32 (N, 3, H, W) tensors normalised to [0, 1].
+    """
+
+    def __init__(self, root: str | None = None, download: bool = True) -> None:
+        from pathlib import Path
+
+        self._root = Path(root) if root else (Path(__file__).resolve().parent / "data")
+        self._download = download
 
     def load_split(self, split: str, seed: int = 42) -> tuple[np.ndarray, np.ndarray]:
-        raise NotImplementedError(
-            "Install medmnist or stage Raabin-WBC tiles and implement BloodMNISTAdapter.load_split()."
-        )
+        if split not in ("train", "val", "test"):
+            raise ValueError(f"Unknown split: {split}")
+        npz_path = self._root / "bloodmnist.npz"
+        if npz_path.exists():
+            data = np.load(npz_path)
+            imgs = data[f"{split}_images"]
+            labels = data[f"{split}_labels"].reshape(-1)
+        else:
+            import medmnist
+
+            self._root.mkdir(parents=True, exist_ok=True)
+            ds = medmnist.BloodMNIST(split=split, download=self._download, root=str(self._root))
+            imgs = ds.imgs
+            labels = ds.labels.reshape(-1)
+
+        x = np.transpose(imgs.astype(np.float32) / 255.0, (0, 3, 1, 2))
+        y = labels.astype(np.int64)
+        return x, y

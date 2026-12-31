@@ -5,6 +5,8 @@
 #include "overflow/c_api.h"
 #include "OverflowSimSubsystem.generated.h"
 
+DECLARE_DYNAMIC_MULTICAST_DELEGATE_OneParam(FOnOverflowSnapshotUpdated, const FString&, SnapshotJson);
+
 /**
  * Thin UE5.5 GameInstanceSubsystem wrapping the pure C++20 overflow_core C ABI.
  * Zero simulation math is duplicated in Unreal.
@@ -17,6 +19,12 @@ class OVERFLOW_API UOverflowSimSubsystem : public UGameInstanceSubsystem
 public:
     virtual void Initialize(FSubsystemCollectionBase& Collection) override;
     virtual void Deinitialize() override;
+
+    UPROPERTY(BlueprintAssignable, Category = "Overflow|Sim")
+    FOnOverflowSnapshotUpdated OnSnapshotUpdated;
+
+    UFUNCTION(BlueprintCallable, Category = "Overflow|Sim")
+    void AdvanceFixedStep(float DeltaSeconds, double SimMinutesPerRealSecond = 2.0);
 
     UFUNCTION(BlueprintCallable, Category = "Overflow|Sim")
     void StepSimulation(double DeltaMinutes);
@@ -38,4 +46,5 @@ public:
 
 private:
     overflow_sim_handle* SimHandle = nullptr;
+    double TimeAccumulatorMin = 0.0;
 };

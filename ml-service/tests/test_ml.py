@@ -120,3 +120,11 @@ def test_fastapi_endpoints_including_image_screen() -> None:
     bias_resp = client.get("/api/ml/bias-curve")
     assert bias_resp.status_code == 200
     assert len(bias_resp.json()["curve"]) >= 4
+
+    bm_resp = client.get("/api/ml/bloodmnist-report")
+    assert bm_resp.status_code == 200
+    bm = bm_resp.json()
+    assert bm["test_accuracy"] >= 0.90
+    assert bm["selective_accepted_accuracy"] > bm["test_accuracy"]
+    assert bm["misclassified_mean_entropy"] > bm["correct_mean_entropy"]
+    assert bm["val_ece_after"] < bm["val_ece_before"]
