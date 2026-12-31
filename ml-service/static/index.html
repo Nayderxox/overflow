@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Overflow — UCLH Isometric Debug Viewer</title>
+  <style>
+    :root {
+      --bg: #0c121b;
+      --panel: #141d2b;
+      --border: #25344a;
+      --text: #e6eef8;
+      --muted: #8fa3bd;
+      --accent: #38bdf8;
+      --warn: #f59e0b;
+      --crit: #ef4444;
+      --ok: #10b981;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+      background: var(--bg);
+      color: var(--text);
+      display: grid;
+      grid-template-columns: 1fr 330px;
+      height: 100vh;
+      overflow: hidden;
+    }
+    #stage {
+      position: relative;
+      display: flex;
+      flex-direction: column;
+      background: radial-gradient(circle at 50% 40%, #152236 0%, #0b111a 100%);
+    }
+    #hud-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 10px 16px;
+      border-bottom: 1px solid var(--border);
+      background: rgba(12, 18, 27, 0.85);
+      font-size: 13px;
+    }
+    #canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+    }
+    aside {
+      background: var(--panel);
+      border-left: 1px solid var(--border);
+      padding: 14px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+    }
+    h1 { font-size: 16px; margin: 0; letter-spacing: 0.4px; }
+    h2 { font-size: 12px; margin: 0 0 6px; color: var(--muted); text-transform: uppercase; letter-spacing: 0.8px; }
+    .card {
+      background: rgba(12, 18, 27, 0.55);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 10px;
+    }
+    .grid-btns {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+    button {
+      background: #1d2b40;
+      color: var(--text);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      padding: 7px 10px;
+      cursor: pointer;
+      font-size: 12px;
+      font-weight: 600;
+    }
+    button:hover { border-color: var(--accent); }
+    button.primary { background: #0284c7; border-color: #38bdf8; }
+    button.warn { background: #78350f; border-color: var(--warn); }
+    button.danger { background: #7f1d1d; border-color: var(--crit); }
+    .stat-row {
+      display: flex;
+      justify-content: space-between;
+      font-size: 12px;
+      padding: 2px 0;
+    }
+    .mono { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+    #log {
+      font-size: 11px;
+      color: var(--muted);
+      max-height: 150px;
+      overflow-y: auto;
+      white-space: pre-wrap;
+    }
+  </style>
+</head>
+<body>
+  <div id="stage">
+    <div id="hud-top">
+      <div><strong>OVERFLOW</strong> — UCLH 32&times;20 Isometric Debug Viewer (live C++20 <code>overflow_core</code>)</div>
+      <div id="hud-stats" class="mono">Loading...</div>
+    </div>
+    <canvas id="canvas"></canvas>
+  </div>
+
+  <aside>
+    <div class="card">
+      <h2>Simulation Controls</h2>
+      <div class="grid-btns">
+        <button id="btn-play" class="primary">Play / Pause</button>
+        <button id="btn-step">Step +2m</button>
+        <button id="btn-autopilot">Toggle Autopilot</button>
+        <button id="btn-surge" class="warn">Trigger Surge</button>
+        <button id="btn-skip" class="danger">Skip Flagged Lab</button>
+        <button id="btn-review">Review Lab Slide</button>
+        <button id="btn-bench">Run Benchmark</button>
+        <button id="btn-reset">Reset Shift</button>
+      </div>
+    </div>
+
+    <div class="card">
+      <h2>Live Metrics</h2>
+      <div id="metrics-panel" class="mono"></div>
+    </div>
+
+    <div class="card">
+      <h2>Blood-Smear ML (MC Dropout)</h2>
+      <div class="grid-btns" style="margin-bottom:8px;">
+        <button id="btn-ml-clean">Classify Clean</button>
+        <button id="btn-ml-border" class="warn">Classify Borderline</button>
+      </div>
+      <div id="ml-panel" class="mono" style="font-size:11px;color:var(--muted);">Click classify to run live PyTorch MC-Dropout inference.</div>
+    </div>
+
+    <div class="card">
+      <h2>Event Log</h2>
+      <div id="log" class="mono"></div>
+    </div>
+  </aside>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

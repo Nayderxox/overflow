@@ -1,0 +1,151 @@
+"""Compact PyTorch CNN with MC Dropout uncertainty (entropy + BALD MI) & Temperature Scaling."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+import numpy as np
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+
+from dataset import CLASSES
+
+
+def detect_device() -> torch.device:
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if hasattr(torch.backends, "mps") and torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+class BloodSmearCNN(nn.Module):
+    """Compact CNN designed for 64x64 Wright-Giemsa tiles with MC Dropout."""
+
+    def __init__(self, num_classes: int = len(CLASSES), dropout_p: float = 0.25) -> None:
+        super().__init__()
+        self.features = nn.Sequential(
+            nn.Conv2d(3, 16, kernel_size=3, padding=1),
+            nn.BatchNorm2d(16),
+            nn.ReLU(inplace=True),
+            nn.MaxPool2d(2),  # 32x32
+            nn.Conv2d(16, 32, kernel_size=3, padding=1),
+            nn.BatchNorm2d(32),
+            nn.ReLU(inplace=True),
+            nn.MaxPool2d(2),  # 16x16
+            nn.Conv2d(32, 64, kernel_size=3, padding=1),
+            nn.BatchNorm2d(64),
+            nn.ReLU(inplace=True),
+            nn.AdaptiveAvgPool2d((4, 4)),
+        )
+        self.dropout1 = nn.Dropout(p=dropout_p)
+        self.fc1 = nn.Linear(64 * 4 * 4, 64)
+        self.dropout2 = nn.Dropout(p=dropout_p)
+        self.fc2 = nn.Linear(64, num_classes)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        h = self.features(x)
+        h = h.flatten(1)
+        h = self.dropout1(h)
+        h = F.relu(self.fc1(h))
+        h = self.dropout2(h)
+        return self.fc2(h)
+
+
+class TemperatureScaler(nn.Module):
+    """Post-hoc temperature scaling calibration on validation logits."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.temperature = nn.Parameter(torch.ones(1) * 1.5)
+
+    def forward(self, logits: torch.Tensor) -> torch.Tensor:
+        temp = torch.clamp(self.temperature, min=0.25, max=10.0)
+        return logits / temp
+
+    def fit(self, logits: torch.Tensor, labels: torch.Tensor) -> float:
+        optimizer = torch.optim.LBFGS([self.temperature], lr=0.05, max_iter=50)
+
+        def closure() -> torch.Tensor:
+            optimizer.zero_grad()
+            loss = F.cross_entropy(self.forward(logits), labels)
+            loss.backward()
+            return loss
+
+        optimizer.step(closure)
+        return float(torch.clamp(self.temperature.detach(), min=0.25, max=10.0).item())
+
+
+def compute_ece(probs: np.ndarray, labels: np.ndarray, n_bins: int = 10) -> float:
+    """Expected Calibration Error (ECE)."""
+    confidences = np.max(probs, axis=1)
+    predictions = np.argmax(probs, axis=1)
+    accuracies = (predictions == labels).astype(np.float64)
+
+    ece = 0.0
+    bins = np.linspace(0.0, 1.0, n_bins + 1)
+    for lo, hi in zip(bins[:-1], bins[1:]):
+        mask = (confidences > lo) & (confidences <= hi)
+        if not np.any(mask):
+            continue
+        ece += float(np.mean(mask)) * abs(float(np.mean(accuracies[mask])) - float(np.mean(confidences[mask])))
+    return ece
+
+
+@dataclass
+class MCPrediction:
+    probs: np.ndarray          # (N, C)
+    pred_idx: np.ndarray       # (N,)
+    confidence: np.ndarray     # (N,)
+    entropy: np.ndarray        # (N,)
+    bald_mi: np.ndarray        # (N,)
+    flagged_manual: np.ndarray # (N,) bool
+
+
+def _enable_only_dropout(model: nn.Module) -> None:
+    model.eval()
+    for mod in model.modules():
+        if isinstance(mod, nn.Dropout):
+            mod.train()
+
+
+@torch.no_grad()
+def mc_dropout_predict(
+    model: BloodSmearCNN,
+    x: np.ndarray,
+    device: torch.device,
+    temperature: float = 1.0,
+    mc_passes: int = 20,
+    entropy_threshold: float = 0.35,
+    conf_threshold: float = 0.72,
+) -> MCPrediction:
+    _enable_only_dropout(model)
+    tensor_x = torch.from_numpy(x).to(device)
+    temp = max(0.25, float(temperature))
+
+    eps = 1e-12
+    probs_samples: list[np.ndarray] = []
+    for _ in range(mc_passes):
+        logits = model(tensor_x) / temp
+        probs = F.softmax(logits, dim=1).cpu().numpy()
+        probs_samples.append(probs)
+
+    stacked = np.stack(probs_samples, axis=0)  # (T, N, C)
+    mean_probs = np.mean(stacked, axis=0)      # (N, C)
+    pred_idx = np.argmax(mean_probs, axis=1)
+    confidence = np.max(mean_probs, axis=1)
+
+    entropy = -np.sum(mean_probs * np.log(np.clip(mean_probs, eps, 1.0)), axis=1)
+    sample_entropies = -np.sum(stacked * np.log(np.clip(stacked, eps, 1.0)), axis=2)
+    expected_entropy = np.mean(sample_entropies, axis=0)
+    bald_mi = np.maximum(0.0, entropy - expected_entropy)
+
+    flagged = (entropy >= entropy_threshold) | (confidence < conf_threshold)
+    return MCPrediction(
+        probs=mean_probs,
+        pred_idx=pred_idx,
+        confidence=confidence,
+        entropy=entropy,
+        bald_mi=bald_mi,
+        flagged_manual=flagged,
+    )

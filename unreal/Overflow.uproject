@@ -1,0 +1,19 @@
+{
+  "FileVersion": 3,
+  "EngineAssociation": "5.5",
+  "Category": "Simulation",
+  "Description": "Overflow — UCL Hospital Logistics & Haematology Simulator (thin UE5.5 adapter over C++20 overflow_core)",
+  "Modules": [
+    {
+      "Name": "Overflow",
+      "Type": "Runtime",
+      "LoadingPhase": "Default"
+    }
+  ],
+  "Plugins": [
+    {
+      "Name": "HTTP",
+      "Enabled": true
+    }
+  ]
+}
