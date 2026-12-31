@@ -27,7 +27,7 @@ import server
 
 def test_ml_trained_accuracy_calibration_and_entropy() -> None:
     if not CHECKPOINT_PATH.exists() or not METRICS_PATH.exists():
-        metrics = train_model(epochs=18, seed=42)
+        metrics = train_model(seed=42)
     else:
         metrics = json.loads(METRICS_PATH.read_text(encoding="utf-8"))
 

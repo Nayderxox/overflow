@@ -36,9 +36,11 @@ jobs:
         run: |
           cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
           cmake --build build --config Release --target overflow_core_shared
-      - name: Run pytest
+      - name: Train synthetic CI checkpoint & run pytest
         working-directory: ml-service
-        run: pytest -v
+        run: |
+          python train.py --dataset synthetic
+          pytest -v
 
   static-js-check:
     runs-on: ubuntu-latest

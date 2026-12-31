@@ -208,7 +208,7 @@ class SyntheticSmearAdapter(DatasetAdapter):
         return generate_mixed_clinical_dataset(
             n_per_class=self._counts[split],
             seed=seed + offset,
-            clean_ratio=0.55,
+            clean_ratio=0.60,
             noisy_ratio=0.30,
         )
 

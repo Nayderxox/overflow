@@ -48,7 +48,7 @@ def get_ml() -> dict[str, Any]:
     with _ml_lock:
         if _ml_bundle is None:
             if not CHECKPOINT_PATH.exists():
-                train_model(epochs=18, seed=42)
+                train_model(seed=42)
             device = detect_device()
             ckpt = torch.load(CHECKPOINT_PATH, map_location=device, weights_only=True)
             model = BloodSmearCNN(num_classes=len(CLASSES), dropout_p=0.25).to(device)
