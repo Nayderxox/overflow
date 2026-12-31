@@ -1,6 +1,8 @@
 #include "overflow/c_api.h"
 #include "overflow/simulation.hpp"
 
+#include <algorithm>
+#include <cmath>
 #include <string>
 
 struct overflow_sim_handle {
@@ -33,7 +35,8 @@ void overflow_set_autopilot(overflow_sim_handle* handle, int enabled) {
 
 void overflow_trigger_surge(overflow_sim_handle* handle, double amplitude_per_hr, double sigma_min) {
     if (!handle) return;
-    handle->sim.trigger_surge(amplitude_per_hr, sigma_min);
+    if (!std::isfinite(amplitude_per_hr) || !std::isfinite(sigma_min)) return;
+    handle->sim.trigger_surge(std::max(0.0, amplitude_per_hr), std::max(1.0, sigma_min));
 }
 
 const char* overflow_command_json(overflow_sim_handle* handle, const char* cmd_json) {
@@ -50,7 +53,10 @@ const char* overflow_snapshot_json(overflow_sim_handle* handle) {
 
 const char* overflow_run_benchmark_json(uint64_t seed, double duration_hours) {
     thread_local std::string bench_json;
-    const auto report = overflow::BenchmarkRunner::run_comparison(seed, duration_hours);
+    const double safe_hours = std::isfinite(duration_hours)
+        ? std::clamp(duration_hours, 0.5, 48.0)
+        : 6.0;
+    const auto report = overflow::BenchmarkRunner::run_comparison(seed, safe_hours);
     bench_json = overflow::BenchmarkRunner::to_json(report);
     return bench_json.c_str();
 }

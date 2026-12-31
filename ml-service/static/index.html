@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Overflow v1.0 — UCLH Isometric Logistics, RK4 Physiology &amp; Blood-Smear ML</title>
+  <title>Overflow v1.1 — UCLH Isometric Logistics, RK4 Physiology &amp; Blood-Smear ML</title>
   <style>
     :root {
       --bg: #080d16;
@@ -94,20 +94,34 @@
     #bias-chart svg { width: 100%; height: auto; display: block; margin-top: 6px; }
     #slide-strip { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
     .slide-chip {
-      font-size: 10px;
-      padding: 4px 6px;
+      font-size: 9.5px;
+      padding: 4px 5px;
       border-radius: 5px;
       border: 1px solid var(--border);
       background: #0d1624;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      gap: 3px;
+      width: 96px;
+      text-align: center;
+    }
+    .slide-chip img {
+      width: 48px;
+      height: 48px;
+      border-radius: 4px;
+      border: 1px solid var(--border);
+      image-rendering: pixelated;
     }
     .slide-chip.flagged { border-color: var(--warn); color: #fde68a; }
+    .ward-transfer-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; margin-top: 5px; }
     #log { font-size: 10.5px; color: var(--muted); max-height: 120px; overflow-y: auto; white-space: pre-wrap; }
   </style>
 </head>
 <body>
   <div id="stage">
     <div id="hud-top">
-      <div><strong>OVERFLOW</strong><span class="badge">v1.0.0</span> · UCLH 32&times;20 Isometric Floorplan (click patient to inspect / IV bolus)</div>
+      <div><strong>OVERFLOW</strong><span class="badge">v1.1.0</span> · UCLH 32&times;20 Isometric Floorplan (click patient to inspect / IV bolus / manual transfer)</div>
       <div id="hud-stats" class="mono">Loading...</div>
     </div>
     <canvas id="canvas"></canvas>

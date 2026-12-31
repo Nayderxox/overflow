@@ -182,8 +182,10 @@ void Simulation::set_autopilot(bool enabled) {
 }
 
 void Simulation::trigger_surge(double amplitude_per_hr, double sigma_min) {
+    if (!std::isfinite(amplitude_per_hr) || amplitude_per_hr < 0.0) return;
+    const double safe_sigma = (std::isfinite(sigma_min) && sigma_min > 0.0) ? sigma_min : 35.0;
     const double center = sim_time_min_ + 20.0;
-    const SurgeShock shock{center, sigma_min, amplitude_per_hr};
+    const SurgeShock shock{center, safe_sigma, amplitude_per_hr};
     surge_gen_.add_shock(shock);
 
     // Sample ONLY the incremental Gaussian shock (never re-sample/double-count baseline arrivals!)
@@ -375,7 +377,16 @@ void Simulation::advance_staff(double dt_min) {
         if (st.path.empty() || st.path_idx + 1 >= st.path.size()) {
             for (auto& p : patients_) {
                 if (p.id == st.target_patient_id) {
-                    const WardType dest = select_destination_ward(p, autopilot_);
+                    WardType dest = WardType::Wall;
+                    if (p.manual_target_ward != WardType::Wall) {
+                        if (occupied_beds(p.manual_target_ward) < ward_capacity(p.manual_target_ward)) {
+                            dest = p.manual_target_ward;
+                        }
+                        p.manual_target_ward = WardType::Wall;
+                    }
+                    if (dest == WardType::Wall) {
+                        dest = select_destination_ward(p, autopilot_);
+                    }
                     if (dest == WardType::Wall) {
                         p.assigned_staff_id = -1;
                         log_sim_event("TRANSFER_BLOCKED", ward_name(target_ward_for(p.pathology)),
@@ -534,7 +545,8 @@ void Simulation::flush_patients_to_sql() const {
 }
 
 void Simulation::step(double dt_min) {
-    if (dt_min <= 0.0) return;
+    if (!std::isfinite(dt_min) || dt_min <= 0.0) return;
+    dt_min = std::min(dt_min, 120.0);
     sim_time_min_ += dt_min;
     spawn_due_arrivals();
     update_congestion_map();
@@ -635,17 +647,77 @@ std::string Simulation::execute_command_json(std::string_view cmd_json) {
     }
     if (contains(cmd_json, "dose_patient")) {
         const int pid = static_cast<int>(extract_json_number(cmd_json, "patient_id", -1.0));
-        const double dose = extract_json_number(cmd_json, "dose_rate", 0.18);
+        const double raw_dose = extract_json_number(cmd_json, "dose_rate", 0.18);
+        const double dose = std::isfinite(raw_dose) ? std::clamp(raw_dose, 0.0, 2.0) : 0.18;
         for (auto& p : patients_) {
             if (p.id == pid) {
+                if (p.stage == PatientStage::Discharged || p.stage == PatientStage::Deceased) {
+                    return R"({"ok":false,"error":"patient_inactive"})";
+                }
                 const auto& cfg = get_pathology_config(p.pathology);
                 step_physiology(p.phys, cfg, dose, p.lab_delayed || p.automation_bias_miss, 5.0, 4);
                 p.news2 = compute_news2(p.phys, cfg);
+                p.peak_news2 = std::max(p.peak_news2, p.news2);
                 p.acuity = classify_acuity(p.phys, p.news2);
                 return R"({"ok":true,"dosed":true})";
             }
         }
         return R"({"ok":false,"error":"patient_not_found"})";
+    }
+    if (contains(cmd_json, "assign_patient")) {
+        const int pid = static_cast<int>(extract_json_number(cmd_json, "patient_id", -1.0));
+        WardType dest = WardType::Wall;
+        if (contains(cmd_json, "AE_RESUS")) dest = WardType::AeResus;
+        else if (contains(cmd_json, "HAEMATOLOGY_WARD")) dest = WardType::HaematologyWard;
+        else if (contains(cmd_json, "ICU")) dest = WardType::Icu;
+        else if (contains(cmd_json, "AMU")) dest = WardType::Amu;
+
+        if (dest == WardType::Wall) {
+            return R"({"ok":false,"error":"invalid_ward"})";
+        }
+        if (occupied_beds(dest) >= ward_capacity(dest)) {
+            return R"({"ok":false,"error":"ward_full"})";
+        }
+        PatientEntity* target_p = nullptr;
+        for (auto& p : patients_) {
+            if (p.id == pid) {
+                target_p = &p;
+                break;
+            }
+        }
+        if (!target_p) {
+            return R"({"ok":false,"error":"patient_not_found"})";
+        }
+        if (target_p->stage == PatientStage::Discharged || target_p->stage == PatientStage::Deceased) {
+            return R"({"ok":false,"error":"patient_inactive"})";
+        }
+
+        // Dispatch nearest idle clinician/porter via congestion-weighted A*
+        StaffEntity* best_staff = nullptr;
+        PathResult best_path;
+        for (auto& st : staff_) {
+            if (st.busy_remaining_min > 0.0 || st.target_patient_id != -1) continue;
+            auto path = find_path_astar(grid_, st.pos, target_p->pos);
+            if (path.found && (!best_staff || path.total_cost < best_path.total_cost)) {
+                best_staff = &st;
+                best_path = std::move(path);
+            }
+        }
+        if (!best_staff) {
+            return R"({"ok":false,"error":"no_idle_staff"})";
+        }
+        target_p->manual_target_ward = dest;
+        target_p->assigned_staff_id = best_staff->id;
+        best_staff->path = std::move(best_path.path);
+        best_staff->path_idx = 0;
+        best_staff->target_patient_id = target_p->id;
+        path_costs_.push_back(best_path.total_cost);
+        log_sim_event("MANUAL_DISPATCH", ward_name(dest), target_p->id, best_staff->id, "INFO", R"({"solver":"manual_astar"})");
+
+        std::ostringstream oss;
+        oss << R"({"ok":true,"assigned_staff_id":)" << best_staff->id
+            << R"(,"ward":")" << ward_name(dest) << R"("})";
+        return oss.str();
     }
     return R"({"ok":false,"error":"unknown_command"})";
 }
@@ -759,6 +831,32 @@ std::string Simulation::snapshot_json() const {
             oss << "[" << st.path[k].x << "," << st.path[k].y << "]";
         }
         oss << "]}";
+    }
+    oss << "],\"congestion\":[";
+    bool first_cong = true;
+    for (int y = 0; y < grid_.height(); ++y) {
+        for (int x = 0; x < grid_.width(); ++x) {
+            const double c = grid_.congestion_at(x, y);
+            if (c > 0.01) {
+                if (!first_cong) oss << ",";
+                first_cong = false;
+                oss << "[" << x << "," << y << "," << c << "]";
+            }
+        }
+    }
+    oss << "],\"lab_slides\":[";
+    bool first_slide = true;
+    for (const auto& s : lab_queue_) {
+        if (s.resolved) continue;
+        if (!first_slide) oss << ",";
+        first_slide = false;
+        oss << "{"
+            << "\"slide_id\":" << s.slide_id << ","
+            << "\"patient_id\":" << s.patient_id << ","
+            << "\"pathology\":\"" << pathology_name(s.pathology) << "\","
+            << "\"flagged\":" << (s.ml_flagged_manual ? "true" : "false") << ","
+            << "\"age_min\":" << std::max(0.0, sim_time_min_ - s.submitted_min)
+            << "}";
     }
     oss << "]}";
     return oss.str();

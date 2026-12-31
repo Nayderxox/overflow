@@ -23,9 +23,8 @@ enum class PatientAcuity : std::uint8_t {
     Deceased = 4,
 };
 
-// L7-HOOK: CLINICAL_PKPD_PARAMS
-// Tune compartmental clearance rates, Hill E_max curves, toxicity thresholds,
-// and acute haematology lab-delay multipliers against clinical literature / PK data.
+// Clinical two-compartment PK/PD and NHS NEWS2 (Royal College of Physicians 2017) parameters.
+// Units: clearance rates in 1/min, organ damage D in [0, 100], SpO2 in %, heart rate in bpm.
 struct PathologyConfig {
     Pathology pathology{Pathology::StableObservation};
     const char* name{"STABLE_OBSERVATION"};

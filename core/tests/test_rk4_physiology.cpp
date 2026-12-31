@@ -117,6 +117,24 @@ int main() {
                     "Delayed blood smear diagnosis must worsen D");
     }
 
+    // 7. Exact RCP NEWS2 (2017) clinical boundary verification
+    {
+        const auto& stable_cfg = get_pathology_config(Pathology::StableObservation);
+        const PhysiologyState healthy{0.0, 0.0, 0.0, 98.0, 72.0};
+        const int healthy_news2 = compute_news2(healthy, stable_cfg);
+        ok &= check(healthy_news2 == 0, "Healthy baseline must score NEWS2 == 0");
+
+        const PhysiologyState mild_hypoxia{0.0, 0.0, 0.0, 95.0, 92.0};  // SpO2=95 (+1), HR=92 (+1)
+        ok &= check(compute_news2(mild_hypoxia, stable_cfg) == 2,
+                    "SpO2 95% (+1) + HR 92 (+1) must score NEWS2 == 2");
+
+        const PhysiologyState severe_hypoxia{0.0, 0.0, 0.0, 91.0, 132.0};  // SpO2<=91 (+3) + O2 (+2) + HR>=131 (+3) = 8
+        const int severe_score = compute_news2(severe_hypoxia, stable_cfg);
+        ok &= check(severe_score == 8, "SpO2 91% (+3) + supp O2 (+2) + HR 132 (+3) must score NEWS2 == 8");
+        ok &= check(classify_acuity(severe_hypoxia, severe_score) == PatientAcuity::Critical,
+                    "NEWS2 >= 7 must classify as CRITICAL");
+    }
+
     if (!ok) return 1;
     std::cout << "ALL RK4 + PK/PD + NEWS2 tests PASSED\n";
     return 0;

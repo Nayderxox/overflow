@@ -22,7 +22,6 @@ public class Overflow : ModuleRules
         string CoreInclude = Path.Combine(RepoRoot, "core", "include");
         PublicIncludePaths.Add(CoreInclude);
 
-        // L7-HOOK: UE5_CORE_LINK
         // Links compiled C++20 overflow_core shared library and stages runtime DLL/SO/DYLIB.
         string BuildReleaseDir = Path.Combine(RepoRoot, "build", "Release");
         string BuildRootDir = Path.Combine(RepoRoot, "build");

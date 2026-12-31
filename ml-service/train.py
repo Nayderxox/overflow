@@ -7,7 +7,7 @@ import json
 from pathlib import Path
 
 import numpy as np
-from sklearn.metrics import f1_score, roc_auc_score
+from sklearn.metrics import confusion_matrix, f1_score, precision_recall_fscore_support, roc_auc_score
 import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
@@ -21,7 +21,15 @@ from dataset import (
     SyntheticSmearAdapter,
     generate_synthetic_dataset,
 )
-from model import BloodSmearCNN, TemperatureScaler, compute_ece, detect_device, mc_dropout_predict
+from model import (
+    BloodSmearCNN,
+    TemperatureScaler,
+    compute_ece,
+    compute_reliability_bins,
+    compute_risk_coverage_curve,
+    detect_device,
+    mc_dropout_predict,
+)
 
 BASE_DIR = Path(__file__).resolve().parent
 ARTIFACTS_DIR = BASE_DIR / "artifacts"
@@ -67,7 +75,7 @@ def train_model(epochs: int = 24, seed: int = 42) -> dict:
         shuffle=True,
     )
 
-    model = BloodSmearCNN(num_classes=len(CLASSES), dropout_p=0.25).to(device)
+    model = BloodSmearCNN(num_classes=len(CLASSES), dropout_p=0.25, base_channels=16).to(device)
     optimizer = torch.optim.AdamW(model.parameters(), lr=2.5e-3, weight_decay=1e-4)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
 
@@ -110,6 +118,8 @@ def train_model(epochs: int = 24, seed: int = 42) -> dict:
             "state_dict": model.state_dict(),
             "temperature": float(temperature),
             "classes": list(CLASSES),
+            "base_channels": 16,
+            "dropout_p": 0.25,
         },
         CHECKPOINT_PATH,
     )
@@ -133,8 +143,8 @@ def train_model(epochs: int = 24, seed: int = 42) -> dict:
     return metrics
 
 
-def train_bloodmnist(epochs: int = 18, seed: int = 42) -> dict:
-    """Train & clinically benchmark BloodSmearCNN on real BloodMNIST (17,092 hospital smears)."""
+def train_bloodmnist(epochs: int = 24, seed: int = 42) -> dict:
+    """Train & clinically benchmark ResNet-Mini BloodSmearCNN on real BloodMNIST (17,092 hospital smears)."""
     set_seed(seed)
     device = detect_device()
     adapter = BloodMNISTAdapter()
@@ -148,8 +158,8 @@ def train_bloodmnist(epochs: int = 18, seed: int = 42) -> dict:
         shuffle=True,
     )
 
-    model = BloodSmearCNN(num_classes=len(BLOODMNIST_CLASSES), dropout_p=0.20).to(device)
-    optimizer = torch.optim.AdamW(model.parameters(), lr=2e-3, weight_decay=2e-4)
+    model = BloodSmearCNN(num_classes=len(BLOODMNIST_CLASSES), dropout_p=0.20, base_channels=24).to(device)
+    optimizer = torch.optim.AdamW(model.parameters(), lr=1.8e-3, weight_decay=2.5e-4)
     scheduler = torch.optim.lr_scheduler.CosineAnnealingLR(optimizer, T_max=epochs)
 
     for _epoch in range(epochs):
@@ -176,6 +186,8 @@ def train_bloodmnist(epochs: int = 18, seed: int = 42) -> dict:
 
     ece_before = compute_ece(val_probs_before, y_val)
     ece_after = compute_ece(val_probs_after, y_val)
+    rel_before = compute_reliability_bins(val_probs_before, y_val)
+    rel_after = compute_reliability_bins(val_probs_after, y_val)
 
     # Batched MC-Dropout inference across all 3,421 held-out real clinical slides
     test_pred = mc_dropout_predict(
@@ -191,6 +203,22 @@ def train_bloodmnist(epochs: int = 18, seed: int = 42) -> dict:
     test_acc = float(np.mean(correct_mask))
     macro_f1 = float(f1_score(y_test, test_pred.pred_idx, average="macro"))
     macro_auc = float(roc_auc_score(y_test, test_pred.probs, multi_class="ovr", average="macro"))
+
+    prec, rec, f1_arr, supp = precision_recall_fscore_support(
+        y_test, test_pred.pred_idx, labels=list(range(len(BLOODMNIST_CLASSES))), zero_division=0
+    )
+    per_class = [
+        {
+            "class": BLOODMNIST_CLASSES[i],
+            "precision": round(float(prec[i]), 4),
+            "recall": round(float(rec[i]), 4),
+            "f1": round(float(f1_arr[i]), 4),
+            "support": int(supp[i]),
+        }
+        for i in range(len(BLOODMNIST_CLASSES))
+    ]
+    cm = confusion_matrix(y_test, test_pred.pred_idx, labels=list(range(len(BLOODMNIST_CLASSES)))).tolist()
+    risk_cov = compute_risk_coverage_curve(test_pred.pred_idx, y_test, test_pred.entropy)
 
     accepted_mask = ~test_pred.flagged_manual
     accepted_acc = float(np.mean(correct_mask[accepted_mask])) if np.any(accepted_mask) else test_acc
@@ -215,12 +243,15 @@ def train_bloodmnist(epochs: int = 18, seed: int = 42) -> dict:
             "state_dict": model.state_dict(),
             "temperature": float(temperature),
             "classes": list(BLOODMNIST_CLASSES),
+            "base_channels": 24,
+            "dropout_p": 0.20,
         },
         BLOODMNIST_CHECKPOINT_PATH,
     )
 
     report = {
         "dataset": "BloodMNIST (Acevedo et al., Hospital Clinic of Barcelona)",
+        "architecture": "ResNet-Mini BloodSmearCNN (GroupNorm + Dropout2d + MC Dropout T=20)",
         "splits": {"train": int(len(y_train)), "val": int(len(y_val)), "test": int(len(y_test))},
         "num_classes": len(BLOODMNIST_CLASSES),
         "classes": list(BLOODMNIST_CLASSES),
@@ -241,6 +272,11 @@ def train_bloodmnist(epochs: int = 18, seed: int = 42) -> dict:
         "misclassified_mean_entropy": round(error_entropy, 4),
         "correct_mean_bald_mi": round(correct_bald, 4),
         "misclassified_mean_bald_mi": round(error_bald, 4),
+        "per_class_metrics": per_class,
+        "confusion_matrix": cm,
+        "val_reliability_before": rel_before,
+        "val_reliability_after": rel_after,
+        "risk_coverage_curve": risk_cov,
         "automation_bias_curve": bias_curve,
     }
     BLOODMNIST_REPORT_PATH.write_text(json.dumps(report, indent=2), encoding="utf-8")
@@ -255,7 +291,7 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     if args.dataset == "bloodmnist":
-        res = train_bloodmnist(epochs=args.epochs or 18, seed=args.seed)
+        res = train_bloodmnist(epochs=args.epochs or 24, seed=args.seed)
     else:
         res = train_model(epochs=args.epochs or 24, seed=args.seed)
     print(json.dumps(res, indent=2))

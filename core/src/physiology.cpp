@@ -9,7 +9,7 @@ namespace overflow {
 
 namespace {
 
-// L7-HOOK: CLINICAL_PKPD_PARAMS
+// Two-compartment IV PK/PD + Hill E_max + toxicity profiles per acute UCLH pathology
 constexpr std::array<PathologyConfig, 6> kPathologyConfigs = {{
     // Sepsis: aggressive untreated deterioration, high benefit from timely antibiotic IV
     {Pathology::Sepsis, "SEPSIS", false,

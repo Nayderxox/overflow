@@ -154,6 +154,22 @@
 
     if (!snapshot) return;
 
+    // Render live Factorio-style corridor congestion heatmap tiles
+    if (Array.isArray(snapshot.congestion)) {
+      for (const [cx, cy, cval] of snapshot.congestion) {
+        const alpha = Math.min(0.55, 0.14 + cval * 0.09);
+        const cp = isoProject(cx, cy, w, h);
+        drawDiamond(
+          cp.x,
+          cp.y,
+          cp.tileW,
+          cp.tileH,
+          cval >= 3.0 ? `rgba(239,68,68,${alpha.toFixed(2)})` : `rgba(245,158,11,${alpha.toFixed(2)})`,
+          null
+        );
+      }
+    }
+
     // Draw active A* staff routing paths
     ctx.save();
     ctx.setLineDash([4, 3]);
@@ -200,17 +216,33 @@
     if (!snapshot || selectedPatientId == null) return;
     const pt = snapshot.patients.find((p) => p.id === selectedPatientId);
     if (!pt) return;
+    const active = pt.stage !== "DISCHARGED" && pt.stage !== "DECEASED";
     patientInspector.innerHTML = `
       <div><strong>Patient #${pt.id}</strong> (${pt.pathology}) · ${pt.stage}</div>
       <div>NEWS2: <strong>${pt.news2}</strong> (${pt.acuity}) | Damage D: ${pt.d.toFixed(1)}</div>
       <div>SpO2: ${pt.spo2.toFixed(1)}% | HR: ${pt.hr.toFixed(0)} bpm | IV C1: ${(pt.c1 || 0).toFixed(2)} mg/L</div>
-      <div style="margin-top:6px;"><button id="btn-bolus-sel" class="primary" style="width:100%">Administer IV Bolus (+0.24)</button></div>`;
+      ${
+        active
+          ? `<div style="margin-top:6px;"><button id="btn-bolus-sel" class="primary" style="width:100%">Administer IV Bolus (+0.24)</button></div>
+             <div class="ward-transfer-grid">
+               <button class="btn-xfer" data-ward="AE_RESUS">&rarr; Resus</button>
+               <button class="btn-xfer" data-ward="AMU">&rarr; AMU</button>
+               <button class="btn-xfer" data-ward="HAEMATOLOGY_WARD">&rarr; Haem</button>
+               <button class="btn-xfer" data-ward="ICU">&rarr; ICU</button>
+             </div>`
+          : ""
+      }`;
     const btn = document.getElementById("btn-bolus-sel");
     if (btn) {
       btn.addEventListener("click", () => {
         sendCmd({ action: "dose_patient", patient_id: pt.id, dose_rate: 0.24 });
       });
     }
+    patientInspector.querySelectorAll(".btn-xfer").forEach((el) => {
+      el.addEventListener("click", () => {
+        sendCmd({ action: "assign_patient", patient_id: pt.id, ward: el.dataset.ward });
+      });
+    });
   }
 
   function updateHud() {
@@ -298,6 +330,20 @@
     appendLog(`${payload.action} -> ${JSON.stringify(data.command_result)}`);
   }
 
+  function renderSlideChips(samples) {
+    slideStrip.innerHTML = samples
+      .slice(0, 6)
+      .map(
+        (s) =>
+          `<div class="slide-chip ${s.flagged_manual ? "flagged" : ""}">
+            ${s.thumbnail ? `<img src="${s.thumbnail}" alt="${s.predicted}" />` : ""}
+            <span>${s.predicted.slice(0, 10)}</span>
+            <span>H=${s.entropy.toFixed(2)}${s.flagged_manual ? " ⚠" : ""}</span>
+          </div>`
+      )
+      .join("");
+  }
+
   async function classify(difficulty) {
     const data = await api("/api/ml/classify", {
       method: "POST",
@@ -307,13 +353,7 @@
     const flagged = data.samples.filter((s) => s.flagged_manual).length;
     const meanEnt = data.samples.reduce((a, b) => a + b.entropy, 0) / Math.max(1, data.samples.length);
     mlPanel.textContent = `diff=${difficulty} | n=${data.samples.length} | mean_H=${meanEnt.toFixed(3)} | flagged=${flagged}`;
-    slideStrip.innerHTML = data.samples
-      .slice(0, 6)
-      .map(
-        (s) =>
-          `<div class="slide-chip ${s.flagged_manual ? "flagged" : ""}">${s.predicted.slice(0, 8)} H=${s.entropy.toFixed(2)}</div>`
-      )
-      .join("");
+    renderSlideChips(data.samples);
     appendLog(`ML classify (${difficulty}): mean_H=${meanEnt.toFixed(3)}, flagged=${flagged}`);
   }
 
@@ -376,6 +416,12 @@
   api("/api/ml/bias-curve")
     .then((r) => renderBiasCurveSvg(r.curve))
     .catch((err) => appendLog(`Bias curve error: ${err.message}`));
+  api("/api/ml/sample-slides?count=6")
+    .then((r) => {
+      mlPanel.textContent = `${r.model.toUpperCase()} · ${r.source}`;
+      renderSlideChips(r.slides || []);
+    })
+    .catch((err) => appendLog(`Slide preview error: ${err.message}`));
 
   timer = setInterval(() => {
     if (playing) {

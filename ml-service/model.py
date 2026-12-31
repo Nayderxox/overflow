@@ -19,31 +19,59 @@ def detect_device() -> torch.device:
     return torch.device("cpu")
 
 
-class BloodSmearCNN(nn.Module):
-    """Compact CNN designed for 64x64 Wright-Giemsa tiles with MC Dropout."""
+class ResBlock(nn.Module):
+    """GroupNorm + spatial Dropout2d residual block preserving MC-Dropout calibration under OOD blur."""
 
-    def __init__(self, num_classes: int = len(CLASSES), dropout_p: float = 0.25) -> None:
+    def __init__(self, in_ch: int, out_ch: int, dropout2d_p: float = 0.0) -> None:
         super().__init__()
+        groups = 8 if out_ch % 8 == 0 else 4
+        self.conv1 = nn.Conv2d(in_ch, out_ch, kernel_size=3, padding=1, bias=False)
+        self.gn1 = nn.GroupNorm(groups, out_ch)
+        self.drop = nn.Dropout2d(p=dropout2d_p) if dropout2d_p > 0.0 else nn.Identity()
+        self.conv2 = nn.Conv2d(out_ch, out_ch, kernel_size=3, padding=1, bias=False)
+        self.gn2 = nn.GroupNorm(groups, out_ch)
+        self.shortcut: nn.Module = (
+            nn.Identity()
+            if in_ch == out_ch
+            else nn.Sequential(
+                nn.Conv2d(in_ch, out_ch, kernel_size=1, bias=False),
+                nn.GroupNorm(groups, out_ch),
+            )
+        )
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        out = F.relu(self.gn1(self.conv1(x)), inplace=True)
+        out = self.drop(out)
+        out = self.gn2(self.conv2(out))
+        return F.relu(out + self.shortcut(x), inplace=True)
+
+
+class BloodSmearCNN(nn.Module):
+    """Compact Residual CNN (GroupNorm + MC Dropout) for peripheral blood-smear microscopy tiles."""
+
+    def __init__(
+        self,
+        num_classes: int = len(CLASSES),
+        dropout_p: float = 0.25,
+        base_channels: int = 16,
+    ) -> None:
+        super().__init__()
+        c1 = base_channels
+        c2 = base_channels * 2
+        c3 = base_channels * 4
+        self.base_channels = base_channels
         self.features = nn.Sequential(
-            nn.Conv2d(3, 16, kernel_size=3, padding=1),
-            nn.GroupNorm(4, 16),
-            nn.ReLU(inplace=True),
-            nn.MaxPool2d(2),  # 32x32
-            nn.Conv2d(16, 32, kernel_size=3, padding=1),
-            nn.GroupNorm(8, 32),
-            nn.ReLU(inplace=True),
-            nn.Dropout2d(p=0.10),
-            nn.MaxPool2d(2),  # 16x16
-            nn.Conv2d(32, 64, kernel_size=3, padding=1),
-            nn.GroupNorm(8, 64),
-            nn.ReLU(inplace=True),
-            nn.Dropout2d(p=0.15),
+            ResBlock(3, c1, dropout2d_p=0.0),
+            nn.MaxPool2d(2),
+            ResBlock(c1, c2, dropout2d_p=0.10),
+            nn.MaxPool2d(2),
+            ResBlock(c2, c3, dropout2d_p=0.15),
             nn.AdaptiveAvgPool2d((4, 4)),
         )
         self.dropout1 = nn.Dropout(p=dropout_p)
-        self.fc1 = nn.Linear(64 * 4 * 4, 64)
+        self.fc1 = nn.Linear(c3 * 4 * 4, 96)
         self.dropout2 = nn.Dropout(p=dropout_p)
-        self.fc2 = nn.Linear(64, num_classes)
+        self.fc2 = nn.Linear(96, num_classes)
 
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         h = self.features(x)
@@ -97,6 +125,59 @@ def compute_ece(probs: np.ndarray, labels: np.ndarray, n_bins: int = 10) -> floa
             continue
         ece += float(np.mean(mask)) * abs(float(np.mean(accuracies[mask])) - float(np.mean(confidences[mask])))
     return ece
+
+
+def compute_reliability_bins(probs: np.ndarray, labels: np.ndarray, n_bins: int = 10) -> list[dict]:
+    """Return 10-bin calibration curve coordinates (confidence vs empirical accuracy)."""
+    confidences = np.max(probs, axis=1)
+    predictions = np.argmax(probs, axis=1)
+    accuracies = (predictions == labels).astype(np.float64)
+
+    out: list[dict] = []
+    bins = np.linspace(0.0, 1.0, n_bins + 1)
+    for lo, hi in zip(bins[:-1], bins[1:]):
+        mask = (confidences > lo) & (confidences <= hi)
+        cnt = int(np.sum(mask))
+        center = round(float(0.5 * (lo + hi)), 4)
+        if cnt == 0:
+            out.append({"bin_center": center, "avg_confidence": center, "empirical_accuracy": 0.0, "count": 0})
+        else:
+            out.append(
+                {
+                    "bin_center": center,
+                    "avg_confidence": round(float(np.mean(confidences[mask])), 4),
+                    "empirical_accuracy": round(float(np.mean(accuracies[mask])), 4),
+                    "count": cnt,
+                }
+            )
+    return out
+
+
+def compute_risk_coverage_curve(
+    pred_idx: np.ndarray,
+    labels: np.ndarray,
+    entropy: np.ndarray,
+    coverages: list[float] | None = None,
+) -> list[dict]:
+    """Compute exact selective accuracy vs coverage when deferring highest-entropy slides first."""
+    if coverages is None:
+        coverages = [1.0, 0.95, 0.90, 0.85, 0.80, 0.75, 0.70, 0.65, 0.60, 0.50]
+    order = np.argsort(entropy)
+    correct_sorted = (pred_idx[order] == labels[order]).astype(np.float64)
+    n = len(labels)
+    curve: list[dict] = []
+    for cov in coverages:
+        k = max(1, int(round(cov * n)))
+        acc = float(np.mean(correct_sorted[:k]))
+        curve.append(
+            {
+                "coverage": round(k / n, 4),
+                "accepted_slides": k,
+                "selective_accuracy": round(acc, 4),
+                "selective_error_rate": round(1.0 - acc, 4),
+            }
+        )
+    return curve
 
 
 @dataclass

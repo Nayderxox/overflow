@@ -2,6 +2,7 @@
 #include "overflow/sql_logger.hpp"
 
 #include <cmath>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <numeric>
@@ -38,6 +39,7 @@ int main(int argc, char** argv) {
     int num_seeds = 20;
     double duration_hours = 8.0;
     std::string db_path = ":memory:";
+    std::string json_out_path;
 
     for (int i = 1; i < argc; ++i) {
         const std::string arg(argv[i]);
@@ -47,6 +49,8 @@ int main(int argc, char** argv) {
             duration_hours = std::max(1.0, std::stod(argv[++i]));
         } else if (arg == "--db" && i + 1 < argc) {
             db_path = argv[++i];
+        } else if (arg == "--json" && i + 1 < argc) {
+            json_out_path = argv[++i];
         }
     }
 
@@ -86,7 +90,7 @@ int main(int argc, char** argv) {
     const auto hdm = summarise(h_dmg), adm = summarise(a_dmg);
 
     std::cout << std::fixed << std::setprecision(2);
-    std::cout << "=== OVERFLOW v1.0.0 MONTE CARLO UCLH BENCHMARK (" << num_seeds
+    std::cout << "=== OVERFLOW v1.1.0 MONTE CARLO UCLH BENCHMARK (" << num_seeds
               << " seeds x " << duration_hours << "h, identical physics) ===\n\n";
     std::cout << "| Controller | Composite Score (95% CI) | Discharged | Critical/Deceased | Mean Wait (min) | Mean Organ Damage |\n";
     std::cout << "| :--- | ---: | ---: | ---: | ---: | ---: |\n";
@@ -106,5 +110,41 @@ int main(int argc, char** argv) {
               << ", v_ward_bottlenecks=" << logger.query_view_row_count("v_ward_bottlenecks")
               << ", v_automation_bias_impact=" << logger.query_view_row_count("v_automation_bias_impact")
               << ", v_human_vs_autopilot=" << logger.query_view_row_count("v_human_vs_autopilot") << "\n";
+
+    if (!json_out_path.empty()) {
+        std::ofstream jf(json_out_path);
+        if (jf) {
+            jf << std::fixed << std::setprecision(4)
+               << "{\n"
+               << "  \"seeds\": " << num_seeds << ",\n"
+               << "  \"hours\": " << duration_hours << ",\n"
+               << "  \"autopilot_wins\": " << autopilot_wins << ",\n"
+               << "  \"human_fifo\": {"
+               << "\"score_mean\": " << hs.mean << ", \"score_ci95\": " << hs.ci95
+               << ", \"discharged_mean\": " << hd.mean << ", \"discharged_ci95\": " << hd.ci95
+               << ", \"critical_mean\": " << hc.mean << ", \"critical_ci95\": " << hc.ci95
+               << ", \"wait_mean\": " << hw.mean << ", \"wait_ci95\": " << hw.ci95
+               << ", \"damage_mean\": " << hdm.mean << ", \"damage_ci95\": " << hdm.ci95
+               << "},\n"
+               << "  \"autopilot\": {"
+               << "\"score_mean\": " << as.mean << ", \"score_ci95\": " << as.ci95
+               << ", \"discharged_mean\": " << ad.mean << ", \"discharged_ci95\": " << ad.ci95
+               << ", \"critical_mean\": " << ac.mean << ", \"critical_ci95\": " << ac.ci95
+               << ", \"wait_mean\": " << aw.mean << ", \"wait_ci95\": " << aw.ci95
+               << ", \"damage_mean\": " << adm.mean << ", \"damage_ci95\": " << adm.ci95
+               << "},\n"
+               << "  \"per_seed_human_score\": [";
+            for (std::size_t i = 0; i < h_score.size(); ++i) {
+                if (i > 0) jf << ", ";
+                jf << h_score[i];
+            }
+            jf << "],\n  \"per_seed_autopilot_score\": [";
+            for (std::size_t i = 0; i < a_score.size(); ++i) {
+                if (i > 0) jf << ", ";
+                jf << a_score[i];
+            }
+            jf << "]\n}\n";
+        }
+    }
     return 0;
 }

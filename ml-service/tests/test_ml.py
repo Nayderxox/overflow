@@ -41,7 +41,9 @@ def test_ml_trained_accuracy_calibration_and_entropy() -> None:
 
     device = detect_device()
     ckpt = torch.load(CHECKPOINT_PATH, map_location=device, weights_only=True)
-    model = BloodSmearCNN(num_classes=len(CLASSES), dropout_p=0.25).to(device)
+    base_ch = int(ckpt.get("base_channels", 16))
+    drop_p = float(ckpt.get("dropout_p", 0.25))
+    model = BloodSmearCNN(num_classes=len(CLASSES), dropout_p=drop_p, base_channels=base_ch).to(device)
     model.load_state_dict(ckpt["state_dict"])
 
     x_clean, _ = generate_synthetic_dataset(n_per_class=10, seed=555, difficulty="clean")
@@ -88,43 +90,69 @@ def test_ctypes_bridge_live() -> None:
 
 
 def test_fastapi_endpoints_including_image_screen() -> None:
-    client = TestClient(server.app)
-    assert client.get("/api/health").status_code == 200
-    snap = client.get("/api/sim/snapshot")
-    assert snap.status_code == 200
-    assert snap.json()["grid_w"] == 32
+    with TestClient(server.app) as client:
+        health = client.get("/api/health")
+        assert health.status_code == 200
+        assert health.headers["x-content-type-options"] == "nosniff"
+        assert health.headers["x-frame-options"] == "DENY"
+        assert "content-security-policy" in health.headers
 
-    step_resp = client.post("/api/sim/step", json={"dt_min": 2.0, "ticks": 2})
-    assert step_resp.status_code == 200
+        snap = client.get("/api/sim/snapshot")
+        assert snap.status_code == 200
+        snap_body = snap.json()
+        assert snap_body["grid_w"] == 32
+        assert "congestion" in snap_body
+        assert "lab_slides" in snap_body
 
-    cmd_resp = client.post("/api/sim/command", json={"action": "trigger_surge", "amplitude": 10.0})
-    assert cmd_resp.status_code == 200
-    assert cmd_resp.json()["command_result"]["ok"] is True
+        step_resp = client.post("/api/sim/step", json={"dt_min": 2.0, "ticks": 2})
+        assert step_resp.status_code == 200
 
-    cls_resp = client.post("/api/ml/classify", json={"difficulty": "borderline", "seed": 123})
-    assert cls_resp.status_code == 200
-    assert len(cls_resp.json()["samples"]) == len(CLASSES) * 2
+        cmd_resp = client.post("/api/sim/command", json={"action": "trigger_surge", "amplitude": 10.0})
+        assert cmd_resp.status_code == 200
+        assert cmd_resp.json()["command_result"]["ok"] is True
 
-    # Base64 microscopy PNG upload screening
-    x_one, _ = generate_synthetic_dataset(n_per_class=1, seed=99, difficulty="clean")
-    rgb = np.transpose((x_one[0] * 255.0).clip(0, 255).astype(np.uint8), (1, 2, 0))
-    buf = io.BytesIO()
-    Image.fromarray(rgb, mode="RGB").save(buf, format="PNG")
-    b64 = base64.b64encode(buf.getvalue()).decode("ascii")
-    img_resp = client.post("/api/ml/screen-image", json={"image_base64": b64, "mc_passes": 10})
-    assert img_resp.status_code == 200
-    body = img_resp.json()
-    assert body["predicted"] in CLASSES
-    assert len(body["probabilities"]) == len(CLASSES)
+        # Interactive manual ward assignment validation
+        bad_assign = client.post(
+            "/api/sim/command", json={"action": "assign_patient", "patient_id": 9999, "ward": "AMU"}
+        )
+        assert bad_assign.status_code == 200
+        assert bad_assign.json()["command_result"]["ok"] is False
 
-    bias_resp = client.get("/api/ml/bias-curve")
-    assert bias_resp.status_code == 200
-    assert len(bias_resp.json()["curve"]) >= 4
+        cls_resp = client.post("/api/ml/classify", json={"difficulty": "borderline", "seed": 123})
+        assert cls_resp.status_code == 200
+        assert len(cls_resp.json()["samples"]) == len(CLASSES) * 2
+        assert cls_resp.json()["samples"][0]["thumbnail"].startswith("data:image/png;base64,")
 
-    bm_resp = client.get("/api/ml/bloodmnist-report")
-    assert bm_resp.status_code == 200
-    bm = bm_resp.json()
-    assert bm["test_accuracy"] >= 0.90
-    assert bm["selective_accepted_accuracy"] > bm["test_accuracy"]
-    assert bm["misclassified_mean_entropy"] > bm["correct_mean_entropy"]
-    assert bm["val_ece_after"] < bm["val_ece_before"]
+        sample_resp = client.get("/api/ml/sample-slides?count=4")
+        assert sample_resp.status_code == 200
+        assert len(sample_resp.json()["slides"]) == 4
+
+        # Base64 microscopy PNG upload screening + 2 MiB payload cap guard
+        x_one, _ = generate_synthetic_dataset(n_per_class=1, seed=99, difficulty="clean")
+        rgb = np.transpose((x_one[0] * 255.0).clip(0, 255).astype(np.uint8), (1, 2, 0))
+        buf = io.BytesIO()
+        Image.fromarray(rgb, mode="RGB").save(buf, format="PNG")
+        b64 = base64.b64encode(buf.getvalue()).decode("ascii")
+        img_resp = client.post("/api/ml/screen-image", json={"image_base64": b64, "mc_passes": 10})
+        assert img_resp.status_code == 200
+        body = img_resp.json()
+        assert body["predicted"] in CLASSES
+        assert len(body["probabilities"]) == len(CLASSES)
+
+        oversized = client.post("/api/ml/screen-image", json={"image_base64": "A" * (2 * 1024 * 1024 + 10)})
+        assert oversized.status_code == 413
+
+        bias_resp = client.get("/api/ml/bias-curve")
+        assert bias_resp.status_code == 200
+        assert len(bias_resp.json()["curve"]) >= 4
+
+        bm_resp = client.get("/api/ml/bloodmnist-report")
+        assert bm_resp.status_code == 200
+        bm = bm_resp.json()
+        assert bm["test_accuracy"] >= 0.90
+        assert bm["selective_accepted_accuracy"] > bm["test_accuracy"]
+        assert bm["misclassified_mean_entropy"] > bm["correct_mean_entropy"]
+        assert bm["val_ece_after"] < bm["val_ece_before"]
+        assert len(bm["per_class_metrics"]) == 8
+        assert len(bm["confusion_matrix"]) == 8
+        assert len(bm["risk_coverage_curve"]) >= 6

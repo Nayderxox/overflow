@@ -44,6 +44,7 @@ struct PatientEntity {
     bool lab_delayed{false};
     bool automation_bias_miss{false};
     int assigned_staff_id{-1};
+    WardType manual_target_ward{WardType::Wall};
 };
 
 struct StaffEntity {
@@ -79,6 +80,7 @@ public:
 
     // Commands: {"action":"skip_flagged_lab"} | {"action":"review_lab"} |
     //           {"action":"dose_patient","patient_id":1,"dose_rate":0.22} |
+    //           {"action":"assign_patient","patient_id":1,"ward":"ICU"} |
     //           {"action":"toggle_autopilot","enabled":true} |
     //           {"action":"trigger_surge","amplitude":10.0}
     std::string execute_command_json(std::string_view cmd_json);

@@ -20,6 +20,14 @@ jobs:
         run: cmake --build build --config Release
       - name: Test
         run: ctest --test-dir build --output-on-failure -C Release
+      - name: Monte Carlo benchmark smoke test
+        shell: bash
+        run: |
+          if [ -x build/Release/overflow-bench.exe ]; then
+            ./build/Release/overflow-bench.exe --seeds 5 --hours 4
+          else
+            ./build/overflow-bench --seeds 5 --hours 4
+          fi
 
   ml-service:
     runs-on: ubuntu-latest
@@ -39,7 +47,7 @@ jobs:
       - name: Train synthetic CI checkpoint & run pytest
         working-directory: ml-service
         run: |
-          python train.py --dataset synthetic
+          python train.py --dataset synthetic --epochs 20
           pytest -v
 
   static-js-check:
